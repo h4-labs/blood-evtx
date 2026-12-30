@@ -1,7 +1,8 @@
-// 18 curated, MITRE-tagged Sigma v2 rules covering real Windows EVTX attack techniques
-// (DCSync, LSASS dumping, Log Clearing, PtH, Remote File Copy, Admin Group Add, BYOVD,
-// PowerShell CLM disable, LOLBins, Service Install, Kerberoasting, PS 4104, Account Creation,
-// Defender tampering, Scheduled Task, WMI Persistence, RDP Logon, NTDS/SAM access).
+// 30 curated, MITRE-tagged Sigma v2 rules covering real Windows EVTX attack techniques
+// (DCSync, LSASS dumping/comsvcs, Log Clearing, PtH, Remote File Copy, Admin Group Add, BYOVD,
+// PowerShell CLM/encoded |re, LOLBins, Service Install, Kerberoasting, AS-REP Roasting, PS 4104,
+// Account Creation, Defender/Firewall/Audit Policy tampering, Scheduled Task, WMI, Registry Run,
+// VSS/Shadow Copy deletion, RemoteThread/Hollowing, RDP, WinRM, NTDS/SAM access).
 
 pub fn builtin_sigma_yaml_rules() -> Vec<str> {
     [
@@ -404,6 +405,256 @@ pub fn builtin_sigma_yaml_rules() -> Vec<str> {
               - \\sam.save
               - \\lsass.dmp
           condition: sel_eid and (sel_target or sel_file)
+        """,
+
+        """
+        title: Volume Shadow Copy or Backup Deletion (Ransomware Precursor)
+        id: 001a2b3c-1490-4000-8000-000000000019
+        level: critical
+        status: stable
+        description: Detects vssadmin/wmic/wbadmin/bcdedit commands deleting backups or disabling recovery.
+        tags:
+          - attack.impact
+          - attack.t1490
+        logsource:
+          product: windows
+          category: process_creation
+        detection:
+          sel_eid:
+            EventID:
+              - 1
+              - 4688
+          sel_cmd:
+            CommandLine|re: '(vssadmin(\\.exe)?\\s+delete\\s+shadows|wmic(\\.exe)?\\s+shadowcopy\\s+delete|wbadmin(\\.exe)?\\s+delete\\s+catalog|bcdedit(\\.exe)?\\s+/set\\s+.*recoveryenabled\\s+no)'
+          condition: sel_eid and sel_cmd
+        """,
+
+        """
+        title: LSASS Memory Dump via comsvcs.dll MiniDump
+        id: 001a2b3c-1003-4000-8000-000000000020
+        level: critical
+        status: stable
+        description: Detects rundll32 invoking comsvcs.dll MiniDump to dump LSASS memory.
+        tags:
+          - attack.credential-access
+          - attack.t1003.001
+        logsource:
+          product: windows
+          category: process_creation
+        detection:
+          sel_eid:
+            EventID:
+              - 1
+              - 4688
+          sel_cmd:
+            CommandLine|re: 'comsvcs(\\.dll)?[\\s,]+(minidump|#24)'
+          condition: sel_eid and sel_cmd
+        """,
+
+        """
+        title: Registry Run Key or Winlogon Persistence (Sysmon 13)
+        id: 001a2b3c-1547-4000-8000-000000000021
+        level: high
+        status: stable
+        description: Detects Sysmon Event ID 13 registry value writes to Run/RunOnce or Winlogon autostart keys.
+        tags:
+          - attack.persistence
+          - attack.t1547.001
+        logsource:
+          product: windows
+          service: sysmon
+        detection:
+          sel_eid:
+            EventID: 13
+          sel_key:
+            TargetObject|contains:
+              - \\CurrentVersion\\Run
+              - \\CurrentVersion\\RunOnce
+              - \\Winlogon\\Shell
+              - \\Winlogon\\Userinit
+          condition: sel_eid and sel_key
+        """,
+
+        """
+        title: Kerberos AS-REP Roasting Indicator (4768 RC4 PreAuth Disabled)
+        id: 001a2b3c-4768-4000-8000-000000000022
+        level: high
+        status: stable
+        description: Detects Kerberos TGT requests with PreAuth disabled (PreAuthType 0) and RC4 encryption (0x17).
+        tags:
+          - attack.credential-access
+          - attack.t1558.004
+        logsource:
+          product: windows
+          service: security
+        detection:
+          sel:
+            EventID: 4768
+            PreAuthType: 0
+            TicketEncryptionType: 0x17
+          condition: sel
+        """,
+
+        """
+        title: Remote Desktop Logon (4624 LogonType 10)
+        id: 001a2b3c-4624-4000-8000-000000000023
+        level: low
+        status: stable
+        description: Detects interactive RDP sessions (Security Event ID 4624 with LogonType 10).
+        tags:
+          - attack.lateral-movement
+          - attack.t1021.001
+        logsource:
+          product: windows
+          service: security
+        detection:
+          sel:
+            EventID: 4624
+            LogonType: 10
+          condition: sel
+        """,
+
+        """
+        title: System Audit Policy Modified (4719)
+        id: 001a2b3c-4719-4000-8000-000000000024
+        level: high
+        status: stable
+        description: Detects changes to Windows audit policy via Security Event ID 4719.
+        tags:
+          - attack.defense-evasion
+          - attack.t1562.002
+        logsource:
+          product: windows
+          service: security
+        detection:
+          sel:
+            EventID: 4719
+          condition: sel
+        """,
+
+        """
+        title: Windows Firewall Configuration Changed or Disabled
+        id: 001a2b3c-4950-4000-8000-000000000025
+        level: medium
+        status: stable
+        description: Detects Windows Firewall settings modification (4950) or profile disabled (2003).
+        tags:
+          - attack.defense-evasion
+          - attack.t1562.004
+        logsource:
+          product: windows
+        detection:
+          sel:
+            EventID:
+              - 4950
+              - 2003
+          condition: sel
+        """,
+
+        """
+        title: PowerShell Encoded Command Execution
+        id: 001a2b3c-1059-4000-8000-000000000026
+        level: high
+        status: stable
+        description: Detects PowerShell/pwsh invoked with -enc / -encodedcommand and a Base64 payload.
+        tags:
+          - attack.execution
+          - attack.t1059.001
+        logsource:
+          product: windows
+          category: process_creation
+        detection:
+          sel_eid:
+            EventID:
+              - 1
+              - 4688
+          sel_cmd:
+            CommandLine|re: '(powershell|pwsh)(\\.exe)?\\s+.*-(e|ec|enc|encodedcommand)\\s+[A-Za-z0-9+/=][A-Za-z0-9+/=][A-Za-z0-9+/=][A-Za-z0-9+/=][A-Za-z0-9+/=][A-Za-z0-9+/=][A-Za-z0-9+/=][A-Za-z0-9+/=]+'
+          condition: sel_eid and sel_cmd
+        """,
+
+        """
+        title: Certutil Remote Download or Payload Decode
+        id: 001a2b3c-1105-4000-8000-000000000027
+        level: high
+        status: stable
+        description: Detects certutil.exe abused to download files or decode Base64/hex payloads.
+        tags:
+          - attack.command-and-control
+          - attack.t1105
+          - attack.t1140
+        logsource:
+          product: windows
+          category: process_creation
+        detection:
+          sel_eid:
+            EventID:
+              - 1
+              - 4688
+          sel_cmd:
+            CommandLine|re: 'certutil(\\.exe)?\\s+.*-(urlcache|decode|decodehex|split)'
+          condition: sel_eid and sel_cmd
+        """,
+
+        """
+        title: Sysmon CreateRemoteThread Injection (Event ID 8)
+        id: 001a2b3c-0008-4000-8000-000000000028
+        level: high
+        status: stable
+        description: Detects cross-process thread creation indicative of code injection (Sysmon Event ID 8).
+        tags:
+          - attack.defense-evasion
+          - attack.t1055
+        logsource:
+          product: windows
+          service: sysmon
+        detection:
+          sel:
+            EventID: 8
+          condition: sel
+        """,
+
+        """
+        title: Sysmon Process Tampering / Hollowing (Event ID 25)
+        id: 001a2b3c-0025-4000-8000-000000000029
+        level: critical
+        status: stable
+        description: Detects process image replacement or herpaderping/hollowing via Sysmon Event ID 25.
+        tags:
+          - attack.defense-evasion
+          - attack.t1055.012
+        logsource:
+          product: windows
+          service: sysmon
+        detection:
+          sel:
+            EventID: 25
+          condition: sel
+        """,
+
+        """
+        title: WinRM Remote PowerShell Host Execution
+        id: 001a2b3c-1021-4000-8000-000000000030
+        level: medium
+        status: stable
+        description: Detects remote WinRM sessions (EventID 6/91) or wsmprovhost.exe spawning shells.
+        tags:
+          - attack.lateral-movement
+          - attack.t1021.006
+        logsource:
+          product: windows
+        detection:
+          sel_winrm:
+            EventID:
+              - 6
+              - 91
+            Channel|contains: WinRM
+          sel_host:
+            EventID:
+              - 1
+              - 4688
+            ParentImage|endswith: \\wsmprovhost.exe
+          condition: sel_winrm or sel_host
         """
     ]
 }

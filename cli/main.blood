@@ -13,13 +13,14 @@ fn usage() needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("  blood-evtx info <FILE.evtx> [--format json|summary]")
     std.sys.Stdio.eprintln("  blood-evtx parse <FILE.evtx> [--format json|jsonl|csv|xml|summary] [--no-slack] [--max-events N]")
     std.sys.Stdio.eprintln("  blood-evtx carve <FILE.evtx> [--format json|jsonl|summary]")
-    std.sys.Stdio.eprintln("  blood-evtx detect <FILE.evtx> [--rules FILE|DIR] [--format summary|json|sarif|timeline] [--no-slack]")
+    std.sys.Stdio.eprintln("  blood-evtx detect <FILE.evtx> [--rules FILE|DIR] [--tag TAG] [--min-severity LVL] [--format summary|json|sarif|timeline] [--no-slack]")
     std.sys.Stdio.eprintln("  blood-evtx anomalies <FILE.evtx> [--skew-secs N] [--format json|summary|sarif]")
     std.sys.Stdio.eprintln("  blood-evtx timeline <FILE.evtx> [--rules FILE|DIR] [--no-slack]")
     std.sys.Stdio.eprintln("  blood-evtx proc-tree <FILE.evtx> [--format text|json] [--no-slack]")
     std.sys.Stdio.eprintln("  blood-evtx scan-dir <DIR> [--format summary|json] [--rules FILE|DIR] [--no-slack]")
     std.sys.Stdio.eprintln("  blood-evtx verify-models")
     std.sys.Stdio.eprintln("  blood-evtx rules [--format json]")
+    std.sys.Stdio.eprintln("  blood-evtx tags [--format json]")
     std.sys.Stdio.eprintln("  blood-evtx explain <RULE_ID>")
     std.sys.Stdio.eprintln("  blood-evtx mcp")
     std.sys.Stdio.eprintln("  blood-evtx version")
@@ -111,6 +112,14 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         }
         return 0u8
     }
+    if cmd == "tags" {
+        let as_json = args.len() >= 3u64 && args[1] == "--format" && args[2] == "json"
+        let _ = try { write_stdout_str("${emit_tags_summary(as_json)}")? } catch { std.sys.IoError { .. } => return 1u8 }
+        if as_json {
+            let _ = try { write_stdout_str("\n")? } catch { std.sys.IoError { .. } => return 1u8 }
+        }
+        return 0u8
+    }
     if cmd == "explain" {
         if args.len() < 2u64 {
             std.sys.Stdio.eprintln("blood-evtx: explain requires <RULE_ID>")
@@ -145,6 +154,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let fmt = if cmd == "timeline" { "timeline" } else if cmd == "anomalies" { "anomalies" } else if cmd == "detect" { "summary" } else if cmd == "proc-tree" { "proctree" } else if cmd == "scan-dir" { "summary" } else { "json" }
     let opts = default_options()
     let rules_path = ""
+    let tag_filter = ""
+    let min_sev: u8 = 0u8
     if cmd == "parse" || cmd == "info" { opts.include_xml = false }
     let idx: u64 = 1u64
     loop {
@@ -155,6 +166,12 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             idx += 2u64
         } else if a == "--rules" && idx + 1u64 < args.len() {
             rules_path = args[idx + 1u64].clone()
+            idx += 2u64
+        } else if a == "--tag" && idx + 1u64 < args.len() {
+            tag_filter = std.text.ascii_lower_str(args[idx + 1u64].trim())
+            idx += 2u64
+        } else if a == "--min-severity" && idx + 1u64 < args.len() {
+            min_sev = severity_rank(parse_severity(args[idx + 1u64]))
             idx += 2u64
         } else if a == "--no-slack" {
             opts.carve_slack = false
@@ -256,6 +273,36 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         return 1u8
     } }
     let report = analyze_bytes_with_rules(raw.view_of(), file_path, opts, extra_rules.view_of())
+
+    if tag_filter.len() > 0u64 || min_sev > 0u8 {
+        let kept_hits: Vec<SigmaHit> = []
+        for h in report.sigma_hits {
+            if severity_rank(h.level) < min_sev { continue }
+            if tag_filter.len() > 0u64 {
+                let matched_t = for tg in h.tags {
+                    if std.text.ascii_lower_str(tg).contains(tag_filter) { break true }
+                } else { false }
+                if !matched_t { continue }
+            }
+            kept_hits.push(h.clone())
+        }
+        report.sigma_hits = kept_hits
+        let kept_anoms: Vec<Anomaly> = []
+        for a in report.anomalies {
+            if severity_rank(a.severity) < min_sev { continue }
+            if tag_filter.len() > 0u64 {
+                let matched_a = match find_rule_doc(a.rule_id) {
+                    .Some(d) => for tg in d.mitre_tags {
+                        if std.text.ascii_lower_str(tg).contains(tag_filter) { break true }
+                    } else { false }
+                    .None => false
+                }
+                if !matched_a { continue }
+            }
+            kept_anoms.push(a.clone())
+        }
+        report.anomalies = kept_anoms
+    }
 
     if cmd == "carve" {
         let carved: Vec<EvtxEvent> = []

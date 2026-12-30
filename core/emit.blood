@@ -325,7 +325,29 @@ pub fn emit_sarif(r: ScanReport) -> str {
         push_json_str(mut out, d.description)
         out.push_str("},\"help\":{\"text\":")
         push_json_str(mut out, d.remediation)
-        out.push_str("}}")
+        out.push_str("},\"properties\":{\"tags\":[")
+        for ti in 0u64..d.mitre_tags.len() {
+            if ti > 0u64 { out.push_byte(44u8) }
+            push_json_str(mut out, d.mitre_tags[ti])
+        }
+        out.push_str("]}}")
+    }
+    let srules = load_builtin_sigma_rules()
+    for s in srules {
+        out.push_str(",{\"id\":")
+        push_json_str(mut out, s.id)
+        out.push_str(",\"name\":")
+        push_json_str(mut out, s.title)
+        out.push_str(",\"shortDescription\":{\"text\":")
+        push_json_str(mut out, s.title)
+        out.push_str("},\"fullDescription\":{\"text\":")
+        push_json_str(mut out, s.description)
+        out.push_str("},\"properties\":{\"tags\":[")
+        for ti in 0u64..s.tags.len() {
+            if ti > 0u64 { out.push_byte(44u8) }
+            push_json_str(mut out, s.tags[ti])
+        }
+        out.push_str("]}}")
     }
     out.push_str("]}},\"results\":[")
     let first = true
@@ -365,7 +387,12 @@ pub fn emit_sarif(r: ScanReport) -> str {
         push_json_str(mut out, "${h.title}: ${h.matched_summary}")
         out.push_str("},\"locations\":[{\"physicalLocation\":{\"artifactLocation\":{\"uri\":")
         push_json_str(mut out, r.source_name)
-        out.push_str("}}}]}")
+        out.push_str("}}}],\"properties\":{\"tags\":[")
+        for ti in 0u64..h.tags.len() {
+            if ti > 0u64 { out.push_byte(44u8) }
+            push_json_str(mut out, h.tags[ti])
+        }
+        out.push_str("]}}")
     }
     out.push_str("]}]}")
     try { out.to_str()? } catch { std.Malformed { .. } => "{}" }
@@ -576,4 +603,51 @@ pub fn emit_rules_json() -> str {
     }
     out.push_str("]}")
     try { out.to_str()? } catch { std.Malformed { .. } => "{}" }
+}
+
+pub fn emit_tags_summary(as_json: bool) -> str {
+    let key = derive_evtx_sip_key(std.bytes.of_str("blood-evtx-tags").view_of())
+    let counts: std.SecureMap<str, u64> = std.SecureMap.with_key(key)
+    let order: Vec<str> = []
+    let docs = builtin_rule_docs()
+    for d in docs {
+        for tg in d.mitre_tags {
+            let k = std.text.ascii_lower_str(tg)
+            let cur_opt: Option<u64> = try { .Some(counts.get(k.clone())?) } catch { std.NotFound { .. } => .None }
+            match cur_opt {
+                .Some(c) => { let _ = counts.insert(k, c + 1u64) }
+                .None => { let _ = counts.insert(k.clone(), 1u64); order.push(k) }
+            }
+        }
+    }
+    let srules = load_builtin_sigma_rules()
+    for s in srules {
+        for tg in s.tags {
+            let k = std.text.ascii_lower_str(tg)
+            let cur_opt: Option<u64> = try { .Some(counts.get(k.clone())?) } catch { std.NotFound { .. } => .None }
+            match cur_opt {
+                .Some(c) => { let _ = counts.insert(k, c + 1u64) }
+                .None => { let _ = counts.insert(k.clone(), 1u64); order.push(k) }
+            }
+        }
+    }
+    let out = std.bytes.Bytes.with_capacity(2048u64)
+    if as_json {
+        out.push_str("{\"tags\":[")
+        for i in 0u64..order.len() {
+            if i > 0u64 { out.push_byte(44u8) }
+            let k = order[i]
+            let c = try { counts.get(k.clone())? } catch { std.NotFound { .. } => 0u64 }
+            out.push_str("{\"tag\":")
+            push_json_str(mut out, k)
+            out.push_str(",\"rules\":${c}}")
+        }
+        out.push_str("]}")
+    } else {
+        for k in order {
+            let c = try { counts.get(k.clone())? } catch { std.NotFound { .. } => 0u64 }
+            out.push_str("${k}: ${c} rule(s)\n")
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
 }

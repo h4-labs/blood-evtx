@@ -1,6 +1,6 @@
 # blood-evtx
 
-Zero-authority Windows EVTX parser, chunk-slack carver, anti-forensic tamper detector, process-tree reconstructor, and MITRE-tagged Sigma v2 engine (with ReDoS-proof Thompson NFA `|re`) written in pure **Blood `0.0.27`** (`6,509` LOC, `deps: []`, `caps: []` core).
+Zero-authority Windows EVTX parser, chunk-slack carver, anti-forensic tamper detector, process-tree reconstructor, and MITRE-tagged Sigma v2 engine (30 rules + ReDoS-proof Thompson NFA `|re`) written in pure **Blood `0.0.27`** (`6,902` LOC, `deps: []`, `caps: []` core).
 
 ## Why this architecture is unique
 
@@ -23,19 +23,19 @@ Zero-authority Windows EVTX parser, chunk-slack carver, anti-forensic tamper det
 
 > **Note:** Blood `0.0.27` is pre-alpha and `blood-evtx` is pre-1.0 (`v0.x`). Always preserve original forensic images and verify acquisition hashes independently.
 
-## Verified metrics (`v0.2.0`)
+## Verified metrics (`v0.3.0`)
 
 | Metric | Value |
 | --- | --- |
-| Codebase size | `6,509` LOC pure Blood (`core/`, `cli/`, `wasm/`) |
-| Release binary (`blood-evtx`) | `677,184 B` (`661 KiB`), ELF64 PIE stripped, `libc.so.6` only |
-| WebAssembly (`blood-evtx.wasm`) | `469,535 B` raw / `153,788 B` gzip `-9`, **0 host imports**, reproducible SHA-256 `6fc909b085c627957873c7124a71a9faa55cef9959d67c7f41e87f9c85d5cad7` |
+| Codebase size | `6,902` LOC pure Blood (`core/`, `cli/`, `wasm/`) |
+| Release binary (`blood-evtx`) | `704,256 B` (`688 KiB`), ELF64 PIE stripped, `libc.so.6` only |
+| WebAssembly (`blood-evtx.wasm`) | `474,586 B` raw / `155,134 B` gzip `-9`, **0 host imports**, reproducible SHA-256 `e302b6d164b9c1a2529b44423cae4d622883a9c657391717dfcbf1cb7343b452` |
 | Compiler checks (`blood check`, `blood lint`) | `ok: check`, **`0` lint findings** (`0` errors, `0` warnings, `0` advice) |
-| Unit, formal model, and property tests | `18/18` pass (`blood test`, incl. ReDoS, `|re`, process tree, timeline sort) + `3/3` × `50` seeds (`150` cases) |
-| Coverage-guided fuzzing (`blood test --fuzz 3s`) | `70,994` cases (`115` parser + `45,347` CSV + `25,532` FILETIME; `0` crashes, `0` hangs) |
+| Unit, formal model, and property tests | `19/19` pass (`blood test`, incl. `30` Sigma v2 rules, ReDoS, `|re`, process tree, timeline sort) + `3/3` × `50` seeds (`150` cases) |
 | Compile-time capability leak controls | `9/9` rejected with `service_wiring` |
 | MCP stdio test suite | `14/14` checks pass (**8** read-only tools, JSON-RPC errors `-32600/-32601/-32602/-32700`) |
 | Multi-host corpus throughput | `220` files (`53.28 MiB`) in `1.34s` (`39.9 MiB/s`), `0` errors; `55` stress files (`13.32 MiB`) in `0.24s` (`55.6 MiB/s`) |
+| SARIF 2.1.0 MITRE tag emission | `38` rules (`36` tagged), `properties.tags` on every rule and Sigma result |
 | Self-audit via `h4-labs/blood-sbom` | `blood_evtx_core`: `none/none`, `blood_evtx_wasm`: `none/none`, `blood_evtx`: `Env,Fs,Stdio` (`0` over-privileged) |
 
 ## Real attack EVTX corpus results (`EVTX-ATTACK-SAMPLES` subset)
@@ -61,7 +61,7 @@ Notable real catches: **19 deleted/unallocated `EventID 5145` records carved** f
 ## Built-in rules & Sigma v2 engine
 
 - **8 anti-forensic / integrity rules (`EVTX-TAMPER-001..008`):** log clearing (`1102`/`104`), chunk CRC32 mismatch, file header/trailing corruption, `EventRecordID` gaps, header vs `TimeCreated` skew / backward jumps, slack-carved record recovery, blocked hostile BinXML (cycles, depth, CWE-776 DAG), and corrupt framing.
-- **18 MITRE-tagged Sigma v2 YAML rules** parsed and evaluated natively (plus custom `--rules FILE|DIR`): supports `|contains`, `|startswith`, `|endswith`, `|all`, `|cased`, `|base64offset` (all 3 byte-shift alignments), `|cidr` (IPv4), `|exists`, `|re` (linear-time Thompson NFA, ReDoS-proof), numeric comparisons (`|gt`/`|gte`/`|lt`/`|lte`), list/map selections, and boolean conditions (`and`/`or`/`not`/`(...)`/`1 of`/`all of`).
+- **30 MITRE-tagged Sigma v2 YAML rules** parsed and evaluated natively (plus custom `--rules FILE|DIR`, `--tag <TAG>`, `--min-severity <LVL>`, and `blood-evtx tags`): supports `|contains`, `|startswith`, `|endswith`, `|all`, `|cased`, `|base64offset` (all 3 byte-shift alignments), `|cidr` (IPv4), `|exists`, `|re` (linear-time Thompson NFA, ReDoS-proof), numeric comparisons (`|gt`/`|gte`/`|lt`/`|lte`), list/map selections, and boolean conditions (`and`/`or`/`not`/`(...)`/`1 of`/`all of`).
 - **4 process-tree lineage rules (`PTREE-001..004`):** Office/browser/script host spawning shell/LOLBin, chained shell/LOLBin execution, encoded/remote-fetch command lines, and core Windows process (`services.exe`/`svchost.exe`/`winlogon.exe`/`lsass.exe`) spawning shells/LOLBins.
 
 ## Quickstart

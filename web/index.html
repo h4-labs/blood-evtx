@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:;">
-<title>blood-evtx v0.2.0 — Offline Zero-Import EVTX Forensics Workbench</title>
+<title>blood-evtx v0.3.0 — Offline Zero-Import EVTX Forensics Workbench</title>
 <style>
   :root { --bg:#0d1117; --panel:#161b22; --line:#30363d; --fg:#e6edf3; --dim:#8b949e; --accent:#f85149; --ok:#3fb950; --warn:#d29922; --hi:#ff7b72; --blue:#58a6ff; }
   * { box-sizing:border-box; }
@@ -45,7 +45,7 @@
 </head>
 <body>
 <header>
-  <div class="brand">blood-evtx <span class="badge">v0.2.0</span> <span class="badge ok" id="wasmBadge">loading wasm...</span></div>
+  <div class="brand">blood-evtx <span class="badge">v0.3.0</span> <span class="badge ok" id="wasmBadge">loading wasm...</span></div>
   <div><span class="badge">0 WASM imports</span> <span class="badge">caps: [] core</span> <span class="badge">100% offline</span></div>
 </header>
 <main>
@@ -173,11 +173,26 @@ Header CRC32: stored=${esc(h.stored_checksum)} computed=${esc(h.computed_checksu
 Rules loaded: ${st.rules_loaded}  Record errors: ${st.record_errors}  ID gaps: ${st.record_id_gaps}  Timestomp skew: ${st.timestomp_anomalies}</pre>
       <table><thead><tr><th>Chunk</th><th>Offset</th><th>Magic</th><th>Hdr CRC</th><th>Evt CRC</th><th>RecordIDs</th><th>Free Off</th><th>Alloc</th><th>Slack</th><th>Errs</th></tr></thead><tbody>${chunkRows}</tbody></table>`;
 
-    // Sigma Hits
-    const sRows = rep.sigma_hits.map(x => `<tr><td><span class="sev ${esc(x.level)}">${esc(x.level)}</span></td><td>${esc(x.title)}<div style="color:var(--dim)">${esc((x.tags||[]).join(" "))}</div></td><td>${esc(x.timestamp)}</td><td><span class="prov ${esc(x.provenance)}">${esc(x.provenance)}</span></td><td>${x.event_id}</td><td>${esc(x.channel)}</td><td>${esc(x.summary)}</td></tr>`).join("");
-    $("panel-sigma").innerHTML = sRows
-      ? `<table><thead><tr><th>Level</th><th>Rule / MITRE</th><th>Timestamp</th><th>Prov</th><th>EID</th><th>Channel</th><th>Summary</th></tr></thead><tbody>${sRows}</tbody></table>`
+    // Sigma Hits with live ATT&CK tag & severity filter
+    const renderSigma = (sevMin, tagQ) => {
+      const rank = s => ({ informational:0, low:1, medium:2, high:3, critical:4 })[s] ?? 0;
+      const tq = tagQ.trim().toLowerCase();
+      const filtered = rep.sigma_hits.filter(x => rank(x.level) >= sevMin && (!tq || (x.tags||[]).some(t => t.toLowerCase().includes(tq)) || x.title.toLowerCase().includes(tq)));
+      const rows = filtered.map(x => `<tr><td><span class="sev ${esc(x.level)}">${esc(x.level)}</span></td><td>${esc(x.title)}<div style="color:var(--dim)">${esc((x.tags||[]).join(" "))}</div></td><td>${esc(x.timestamp)}</td><td><span class="prov ${esc(x.provenance)}">${esc(x.provenance)}</span></td><td>${x.event_id}</td><td>${esc(x.channel)}</td><td>${esc(x.summary)}</td></tr>`).join("");
+      const tb = $("sigmaBody");
+      if (tb) tb.innerHTML = rows || `<tr><td colspan="7" style="color:var(--dim)">No Sigma hits match the active tag/severity filter.</td></tr>`;
+    };
+    const allTags = [...new Set(rep.sigma_hits.flatMap(x => x.tags || []))].sort().slice(0, 20);
+    $("panel-sigma").innerHTML = rep.sigma_hits.length
+      ? `<div class="toolbar"><input class="search" id="sigmaTagInput" placeholder="Filter ATT&CK tag (e.g. t1003, credential-access)..." style="min-width:290px"><select class="sel" id="sigmaSevSel"><option value="0">All severities</option><option value="2">Medium+</option><option value="3">High+</option><option value="4">Critical only</option></select>${allTags.map(t => `<button class="btn" data-tag="${esc(t)}">${esc(t)}</button>`).join("")}</div><table><thead><tr><th>Level</th><th>Rule / MITRE</th><th>Timestamp</th><th>Prov</th><th>EID</th><th>Channel</th><th>Summary</th></tr></thead><tbody id="sigmaBody"></tbody></table>`
       : `<div class="status">No Sigma v2 rule matches.</div>`;
+    if (rep.sigma_hits.length) {
+      const apply = () => renderSigma(Number($("sigmaSevSel").value), $("sigmaTagInput").value);
+      $("sigmaTagInput").oninput = apply;
+      $("sigmaSevSel").onchange = apply;
+      $("panel-sigma").querySelectorAll("button[data-tag]").forEach(b => { b.onclick = () => { $("sigmaTagInput").value = b.dataset.tag; apply(); }; });
+      apply();
+    }
 
     // Events + search
     renderEventsTable(rep.events, "panel-events", true);

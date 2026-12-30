@@ -60,8 +60,8 @@ async function runCall(inputBytes, filename, fmt) {
 
 const rulesOut = JSON.parse(await runCall(new Uint8Array(0), "rules", "rules"));
 assert.equal(rulesOut.tamper_rules.length, 8);
-assert.equal(rulesOut.sigma_rules.length, 18);
-console.log(`PASS [2/4]: rules JSON (8 tamper + 18 sigma)`);
+assert.equal(rulesOut.sigma_rules.length, 30);
+console.log(`PASS [2/4]: rules JSON (8 tamper + 30 sigma)`);
 
 const badOut = JSON.parse(await runCall(new Uint8Array([1, 2, 3, 4]), "bad.evtx", "json"));
 assert.equal(badOut.file_header.valid_magic, false);
