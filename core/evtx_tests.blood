@@ -504,3 +504,22 @@ test "v040 stateful cross-event correlation rules 001..005" {
     let seen5 = for c in corrs { if c.rule_id == "EVTX-CORR-005" { break true } } else { false }
     assert seen1 && seen2 && seen3 && seen4 && seen5
 }
+
+test "v050 evtx correlation rules 006 (LogonType 9) and 007 (4768 AS-REP/RC4)" {
+    let evs: Vec<EvtxEvent> = [
+        mk_corr_ev(1u64, 4624u32, "Security", "WS01", "2026-12-30T02:00:01Z", [KeyValue { key: "LogonType", value: "9" }, KeyValue { key: "TargetUserName", value: "admin_net" }]),
+        mk_corr_ev(2u64, 4688u32, "Security", "WS01", "2026-12-30T02:00:02Z", [KeyValue { key: "NewProcessName", value: "powershell.exe" }]),
+        mk_corr_ev(3u64, 4768u32, "Security", "DC01", "2026-12-30T02:00:03Z", [KeyValue { key: "TargetUserName", value: "svc_roast" }, KeyValue { key: "PreAuthType", value: "0" }, KeyValue { key: "TicketEncryptionType", value: "0x12" }, KeyValue { key: "IpAddress", value: "10.0.0.9" }]),
+        // Machine account and AES pre-auth=2 must NOT trigger EVTX-CORR-007
+        mk_corr_ev(4u64, 4768u32, "Security", "DC01", "2026-12-30T02:00:04Z", [KeyValue { key: "TargetUserName", value: "WS01$" }, KeyValue { key: "PreAuthType", value: "0" }, KeyValue { key: "TicketEncryptionType", value: "0x17" }]),
+        mk_corr_ev(5u64, 4768u32, "Security", "DC01", "2026-12-30T02:00:05Z", [KeyValue { key: "TargetUserName", value: "bob" }, KeyValue { key: "PreAuthType", value: "2" }, KeyValue { key: "TicketEncryptionType", value: "0x12" }]),
+    ]
+    let corrs = correlate_events(evs.view_of(), [])
+    let c6: u64 = 0u64
+    let c7: u64 = 0u64
+    for c in corrs {
+        if c.rule_id == "EVTX-CORR-006" { c6 += 1u64 }
+        if c.rule_id == "EVTX-CORR-007" { c7 += 1u64 }
+    }
+    assert c6 == 1u64 && c7 == 1u64
+}

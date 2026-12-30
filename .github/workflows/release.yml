@@ -15,10 +15,10 @@ jobs:
         include:
           - os: ubuntu-latest
             arch: linux-x86_64
-            blood_asset: blood-0.0.27-x86_64-linux.tar.gz
+            blood_asset: blood-0.0.28-x86_64-linux.tar.gz
           - os: ubuntu-24.04-arm
             arch: linux-arm64
-            blood_asset: blood-0.0.27-aarch64-linux.tar.gz
+            blood_asset: blood-0.0.28-aarch64-linux.tar.gz
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -28,10 +28,10 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq clang lld
 
-      - name: Install Blood 0.0.27 (SHA-256 verified)
+      - name: Install Blood 0.0.28 (SHA-256 verified)
         run: |
           curl -fsSL https://blood-lang.org/install.sh -o /tmp/install-blood.sh
-          sh /tmp/install-blood.sh --version 0.0.27
+          sh /tmp/install-blood.sh --version 0.0.28
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
       - name: Build release binary
@@ -56,10 +56,10 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq clang lld
 
-      - name: Install Blood 0.0.27 (SHA-256 verified)
+      - name: Install Blood 0.0.28 (SHA-256 verified)
         run: |
           curl -fsSL https://blood-lang.org/install.sh -o /tmp/install-blood.sh
-          sh /tmp/install-blood.sh --version 0.0.27
+          sh /tmp/install-blood.sh --version 0.0.28
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
       - name: Build zero-import WASM32
