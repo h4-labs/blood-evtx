@@ -1,0 +1,393 @@
+// Pure-Blood process-tree reconstruction & suspicious lineage detector (deps: [], caps: []).
+// Reconstructs parent->child graphs from Sysmon EventID 1 and Security EventID 4688 using
+// keyed std.SecureMap (SipHash-1-3) for GUID and PID lookups.
+
+pub struct ProcessNode {
+    pub index: u64
+    pub record_id: u64
+    pub timestamp: str
+    pub computer: str
+    pub source_event_id: u32
+    pub process_id: u64
+    pub process_guid: str
+    pub image: str
+    pub command_line: str
+    pub parent_pid: u64
+    pub parent_guid: str
+    pub parent_image: str
+    pub user: str
+    pub parent_index: i64
+    pub children: Vec<u64>
+    pub provenance: RecordProvenance
+}
+
+pub struct ProcessAlert {
+    pub rule_id: str
+    pub severity: Severity
+    pub node_index: u64
+    pub record_id: u64
+    pub timestamp: str
+    pub parent_image: str
+    pub image: str
+    pub message: str
+}
+
+pub struct ProcessTreeReport {
+    pub source_name: str
+    pub nodes: Vec<ProcessNode>
+    pub roots: Vec<u64>
+    pub alerts: Vec<ProcessAlert>
+}
+
+fn pt_get_field(ev: EvtxEvent, name: str) -> str {
+    for kv in ev.event_data {
+        if std.text.eq_ignore_ascii_case(kv.key, name) {
+            return kv.value.clone()
+        }
+    }
+    for kv in ev.user_data {
+        if std.text.eq_ignore_ascii_case(kv.key, name) {
+            return kv.value.clone()
+        }
+    }
+    ""
+}
+
+fn pt_hex_val(b: u8) -> i32 {
+    if b >= 48u8 && b <= 57u8 {
+        (b - 48u8).to_i32()
+    } else if b >= 65u8 && b <= 70u8 {
+        (b - 65u8).to_i32() + 10i32
+    } else if b >= 97u8 && b <= 102u8 {
+        (b - 97u8).to_i32() + 10i32
+    } else {
+        -1i32
+    }
+}
+
+pub fn parse_pid_u64(raw: str) -> u64 {
+    let s = raw.trim()
+    if s.len() == 0u64 { return 0u64 }
+    if s.len() > 2u64 && (s.starts_with("0x") || s.starts_with("0X")) {
+        let bs = std.bytes.of_str(s)
+        let acc: u64 = 0u64
+        for i in 2u64..bs.len() {
+            let d = pt_hex_val(bs[i])
+            if d < 0i32 { break }
+            acc = (acc << 4u32) | d.to_u64()
+        }
+        return acc
+    }
+    try { std.num.parse_u64(s)? } catch { std.Malformed { .. } => 0u64, std.Overflow { .. } => 0u64 }
+}
+
+fn pt_basename_lower(path: str) -> str {
+    let bs = std.bytes.of_str(path)
+    let start: u64 = 0u64
+    for i in 0u64..bs.len() {
+        if bs[i] == 92u8 || bs[i] == 47u8 {
+            start = i + 1u64
+        }
+    }
+    if start >= path.len() {
+        return std.text.ascii_lower_str(path)
+    }
+    std.text.ascii_lower_str(path[start..path.len()].clone())
+}
+
+fn pt_is_office_or_browser(base: str) -> bool {
+    base == "winword.exe" || base == "excel.exe" || base == "powerpnt.exe" || base == "outlook.exe"
+        || base == "acrord32.exe" || base == "acrobat.exe" || base == "chrome.exe" || base == "msedge.exe"
+        || base == "firefox.exe" || base == "wscript.exe" || base == "cscript.exe"
+}
+
+fn pt_is_shell_or_lolbin(base: str) -> bool {
+    base == "cmd.exe" || base == "powershell.exe" || base == "pwsh.exe" || base == "mshta.exe"
+        || base == "rundll32.exe" || base == "regsvr32.exe" || base == "certutil.exe" || base == "bitsadmin.exe"
+        || base == "schtasks.exe" || base == "wmic.exe" || base == "msiexec.exe" || base == "odbcconf.exe"
+}
+
+fn pt_is_core_service(base: str) -> bool {
+    base == "services.exe" || base == "svchost.exe" || base == "winlogon.exe" || base == "lsass.exe"
+}
+
+fn pt_has_suspicious_cmdline(cmd_low: str) -> bool {
+    cmd_low.contains(" -enc ") || cmd_low.contains(" -encodedcommand") || cmd_low.contains("downloadstring")
+        || cmd_low.contains("javascript:") || cmd_low.contains("vbscript:") || cmd_low.contains("frombase64string")
+        || cmd_low.contains("http://") || cmd_low.contains("https://") || cmd_low.contains("invoke-expression")
+        || cmd_low.contains(" iex ") || cmd_low.contains("urlcache") || cmd_low.contains("comsvcs")
+}
+
+pub fn build_process_tree(report: ScanReport) -> ProcessTreeReport {
+    let nodes: Vec<ProcessNode> = []
+    for ev in report.events {
+        let is_sysmon_1 = ev.event_id == 1u32 && std.text.ascii_lower_str(ev.channel).contains("sysmon")
+        let is_sec_4688 = ev.event_id == 4688u32
+        if !is_sysmon_1 && !is_sec_4688 {
+            continue
+        }
+        let ts = if ev.time_created.len() > 0u64 { ev.time_created.clone() } else { ev.written_time.clone() }
+        let idx = nodes.len()
+        if is_sysmon_1 {
+            let pid = parse_pid_u64(pt_get_field(ev, "ProcessId"))
+            let ppid = parse_pid_u64(pt_get_field(ev, "ParentProcessId"))
+            nodes.push(ProcessNode {
+                index: idx
+                record_id: ev.record_id
+                timestamp: ts
+                computer: ev.computer.clone()
+                source_event_id: 1u32
+                process_id: pid
+                process_guid: pt_get_field(ev, "ProcessGuid")
+                image: pt_get_field(ev, "Image")
+                command_line: pt_get_field(ev, "CommandLine")
+                parent_pid: ppid
+                parent_guid: pt_get_field(ev, "ParentProcessGuid")
+                parent_image: pt_get_field(ev, "ParentImage")
+                user: pt_get_field(ev, "User")
+                parent_index: -1i64
+                children: []
+                provenance: ev.provenance
+            })
+        } else {
+            let pid = parse_pid_u64(pt_get_field(ev, "NewProcessId"))
+            let ppid = parse_pid_u64(pt_get_field(ev, "ProcessId"))
+            nodes.push(ProcessNode {
+                index: idx
+                record_id: ev.record_id
+                timestamp: ts
+                computer: ev.computer.clone()
+                source_event_id: 4688u32
+                process_id: pid
+                process_guid: ""
+                image: pt_get_field(ev, "NewProcessName")
+                command_line: pt_get_field(ev, "CommandLine")
+                parent_pid: ppid
+                parent_guid: ""
+                parent_image: pt_get_field(ev, "ParentProcessName")
+                user: pt_get_field(ev, "SubjectUserName")
+                parent_index: -1i64
+                children: []
+                provenance: ev.provenance
+            })
+        }
+    }
+
+    let key = derive_evtx_sip_key(std.bytes.of_str(report.source_name).view_of())
+    let guid_map: std.SecureMap<str, u64> = std.SecureMap.with_key(key)
+    let pid_map: std.SecureMap<str, u64> = std.SecureMap.with_key(key)
+
+    for i in 0u64..nodes.len() {
+        let g = std.text.ascii_lower_str(nodes[i].process_guid)
+        if g.len() > 0u64 {
+            let _ = guid_map.insert(g, i)
+        }
+        let pid_key = "${std.text.ascii_lower_str(nodes[i].computer)}|${nodes[i].process_id}"
+        if nodes[i].process_id > 0u64 {
+            let _ = pid_map.insert(pid_key, i)
+        }
+    }
+
+    let roots: Vec<u64> = []
+    for i in 0u64..nodes.len() {
+        let p_idx: i64 = -1i64
+        let pg = std.text.ascii_lower_str(nodes[i].parent_guid)
+        if pg.len() > 0u64 {
+            let found_g: Option<u64> = try { .Some(guid_map.get(pg)?) } catch { std.NotFound { .. } => .None }
+            match found_g {
+                .Some(pi) => {
+                    if pi != i { p_idx = pi.to_i64() }
+                }
+                .None => {}
+            }
+        }
+        if p_idx < 0i64 && nodes[i].parent_pid > 0u64 {
+            let pk = "${std.text.ascii_lower_str(nodes[i].computer)}|${nodes[i].parent_pid}"
+            let found_p: Option<u64> = try { .Some(pid_map.get(pk)?) } catch { std.NotFound { .. } => .None }
+            match found_p {
+                .Some(pi) => {
+                    if pi != i { p_idx = pi.to_i64() }
+                }
+                .None => {}
+            }
+        }
+        if p_idx >= 0i64 {
+            nodes[i].parent_index = p_idx
+            nodes[p_idx.to_u64()].children.push(i)
+        } else {
+            roots.push(i)
+        }
+    }
+
+    let alerts: Vec<ProcessAlert> = []
+    for i in 0u64..nodes.len() {
+        let n = nodes[i]
+        let p_base = pt_basename_lower(n.parent_image)
+        let c_base = pt_basename_lower(n.image)
+        let cmd_low = std.text.ascii_lower_str(n.command_line)
+        if pt_is_office_or_browser(p_base) && pt_is_shell_or_lolbin(c_base) {
+            alerts.push(ProcessAlert {
+                rule_id: "PTREE-001"
+                severity: .High
+                node_index: i
+                record_id: n.record_id
+                timestamp: n.timestamp.clone()
+                parent_image: n.parent_image.clone()
+                image: n.image.clone()
+                message: "Office/browser/script host '$p_base' spawned shell or LOLBin '$c_base'"
+            })
+        } else if pt_is_shell_or_lolbin(p_base) && pt_is_shell_or_lolbin(c_base) && p_base != c_base {
+            alerts.push(ProcessAlert {
+                rule_id: "PTREE-002"
+                severity: .Medium
+                node_index: i
+                record_id: n.record_id
+                timestamp: n.timestamp.clone()
+                parent_image: n.parent_image.clone()
+                image: n.image.clone()
+                message: "Chained shell/LOLBin execution: '$p_base' -> '$c_base'"
+            })
+        }
+        if pt_is_shell_or_lolbin(c_base) && pt_has_suspicious_cmdline(cmd_low) {
+            alerts.push(ProcessAlert {
+                rule_id: "PTREE-003"
+                severity: .High
+                node_index: i
+                record_id: n.record_id
+                timestamp: n.timestamp.clone()
+                parent_image: n.parent_image.clone()
+                image: n.image.clone()
+                message: "Suspicious encoded or remote-fetch arguments in '$c_base'"
+            })
+        }
+        if pt_is_core_service(p_base) && (c_base == "cmd.exe" || c_base == "powershell.exe" || c_base == "pwsh.exe" || c_base == "mshta.exe" || c_base == "rundll32.exe") {
+            alerts.push(ProcessAlert {
+                rule_id: "PTREE-004"
+                severity: .High
+                node_index: i
+                record_id: n.record_id
+                timestamp: n.timestamp.clone()
+                parent_image: n.parent_image.clone()
+                image: n.image.clone()
+                message: "Core Windows process '$p_base' spawned '$c_base'"
+            })
+        }
+    }
+
+    ProcessTreeReport { source_name: report.source_name.clone(), nodes: nodes, roots: roots, alerts: alerts }
+}
+
+fn pt_write_node(mut out: std.bytes.Bytes, nodes: [ProcessNode], idx: u64, depth: u64, mut visited: Vec<bool>) {
+    if idx >= nodes.len() || depth > 32u64 || visited[idx] {
+        return
+    }
+    visited[idx] = true
+    let n = nodes[idx]
+    for _ in 0u64..depth {
+        out.push_str("  ")
+    }
+    if depth > 0u64 {
+        out.push_str("|- ")
+    }
+    out.push_str("[${n.source_event_id}] ${n.timestamp} pid=${n.process_id} ppid=${n.parent_pid} ${n.image}")
+    if n.command_line.len() > 0u64 {
+        out.push_str(" | ${n.command_line}")
+    }
+    if n.user.len() > 0u64 {
+        out.push_str(" (${n.user})")
+    }
+    out.push_byte(10u8)
+    for ch in n.children {
+        pt_write_node(mut out, nodes, ch, depth + 1u64, mut visited)
+    }
+}
+
+pub fn emit_process_tree_text(r: ScanReport) -> str {
+    let pt = build_process_tree(r)
+    let out = std.bytes.Bytes.with_capacity(2048u64)
+    out.push_str("blood-evtx ${VERSION} process-tree | ${pt.source_name} (processes=${pt.nodes.len()} roots=${pt.roots.len()} alerts=${pt.alerts.len()})\n")
+    if pt.nodes.len() == 0u64 {
+        out.push_str("(no Sysmon EventID 1 or Security EventID 4688 records found)\n")
+        return std.text.from_utf8_lossy(out.view_of())
+    }
+    let visited = Vec.filled<bool>(pt.nodes.len(), false)
+    for root in pt.roots {
+        pt_write_node(mut out, pt.nodes.view_of(), root, 0u64, mut visited)
+    }
+    // Emit any disconnected cycle participants deterministically
+    for i in 0u64..pt.nodes.len() {
+        if !visited[i] {
+            pt_write_node(mut out, pt.nodes.view_of(), i, 0u64, mut visited)
+        }
+    }
+    if pt.alerts.len() > 0u64 {
+        out.push_str("\nSuspicious Lineage Alerts:\n")
+        for a in pt.alerts {
+            out.push_str("  [${severity_str(a.severity)}] ${a.rule_id} rec=${a.record_id} ${a.timestamp}: ${a.message}\n")
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn emit_process_tree_json(r: ScanReport) -> str {
+    let pt = build_process_tree(r)
+    let out = std.bytes.Bytes.with_capacity(4096u64)
+    out.push_str("{\"schema\":\"blood-evtx-proctree/v1\",\"version\":")
+    push_json_str(mut out, VERSION)
+    out.push_str(",\"source\":")
+    push_json_str(mut out, pt.source_name)
+    out.push_str(",\"roots\":[")
+    for i in 0u64..pt.roots.len() {
+        if i > 0u64 { out.push_byte(44u8) }
+        out.push_str("${pt.roots[i]}")
+    }
+    out.push_str("],\"nodes\":[")
+    for i in 0u64..pt.nodes.len() {
+        if i > 0u64 { out.push_byte(44u8) }
+        let n = pt.nodes[i]
+        out.push_str("{\"index\":${n.index},\"record_id\":${n.record_id},\"event_id\":${n.source_event_id},\"pid\":${n.process_id},\"ppid\":${n.parent_pid},\"parent_index\":${n.parent_index},\"timestamp\":")
+        push_json_str(mut out, n.timestamp)
+        out.push_str(",\"computer\":")
+        push_json_str(mut out, n.computer)
+        out.push_str(",\"image\":")
+        push_json_str(mut out, n.image)
+        out.push_str(",\"parent_image\":")
+        push_json_str(mut out, n.parent_image)
+        out.push_str(",\"command_line\":")
+        push_json_str(mut out, n.command_line)
+        out.push_str(",\"user\":")
+        push_json_str(mut out, n.user)
+        out.push_str(",\"process_guid\":")
+        push_json_str(mut out, n.process_guid)
+        out.push_str(",\"parent_guid\":")
+        push_json_str(mut out, n.parent_guid)
+        out.push_str(",\"provenance\":")
+        push_json_str(mut out, provenance_str(n.provenance))
+        out.push_str(",\"children\":[")
+        for ci in 0u64..n.children.len() {
+            if ci > 0u64 { out.push_byte(44u8) }
+            out.push_str("${n.children[ci]}")
+        }
+        out.push_str("]}")
+    }
+    out.push_str("],\"alerts\":[")
+    for i in 0u64..pt.alerts.len() {
+        if i > 0u64 { out.push_byte(44u8) }
+        let a = pt.alerts[i]
+        out.push_str("{\"rule_id\":")
+        push_json_str(mut out, a.rule_id)
+        out.push_str(",\"severity\":")
+        push_json_str(mut out, severity_str(a.severity))
+        out.push_str(",\"node_index\":${a.node_index},\"record_id\":${a.record_id},\"timestamp\":")
+        push_json_str(mut out, a.timestamp)
+        out.push_str(",\"parent_image\":")
+        push_json_str(mut out, a.parent_image)
+        out.push_str(",\"image\":")
+        push_json_str(mut out, a.image)
+        out.push_str(",\"message\":")
+        push_json_str(mut out, a.message)
+        out.push_byte(125u8)
+    }
+    out.push_str("]}")
+    try { out.to_str()? } catch { std.Malformed { .. } => "{}" }
+}

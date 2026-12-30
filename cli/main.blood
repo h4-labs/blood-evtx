@@ -16,6 +16,8 @@ fn usage() needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("  blood-evtx detect <FILE.evtx> [--rules FILE|DIR] [--format summary|json|sarif|timeline] [--no-slack]")
     std.sys.Stdio.eprintln("  blood-evtx anomalies <FILE.evtx> [--skew-secs N] [--format json|summary|sarif]")
     std.sys.Stdio.eprintln("  blood-evtx timeline <FILE.evtx> [--rules FILE|DIR] [--no-slack]")
+    std.sys.Stdio.eprintln("  blood-evtx proc-tree <FILE.evtx> [--format text|json] [--no-slack]")
+    std.sys.Stdio.eprintln("  blood-evtx scan-dir <DIR> [--format summary|json] [--rules FILE|DIR] [--no-slack]")
     std.sys.Stdio.eprintln("  blood-evtx verify-models")
     std.sys.Stdio.eprintln("  blood-evtx rules [--format json]")
     std.sys.Stdio.eprintln("  blood-evtx explain <RULE_ID>")
@@ -133,14 +135,14 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         return 1u8
     }
 
-    if cmd != "info" && cmd != "parse" && cmd != "carve" && cmd != "detect" && cmd != "anomalies" && cmd != "timeline" {
+    if cmd != "info" && cmd != "parse" && cmd != "carve" && cmd != "detect" && cmd != "anomalies" && cmd != "timeline" && cmd != "proc-tree" && cmd != "scan-dir" {
         std.sys.Stdio.eprintln("blood-evtx: unknown command '$cmd'")
         usage()
         return 2u8
     }
 
     let file_path = ""
-    let fmt = if cmd == "timeline" { "timeline" } else if cmd == "anomalies" { "anomalies" } else if cmd == "detect" { "summary" } else { "json" }
+    let fmt = if cmd == "timeline" { "timeline" } else if cmd == "anomalies" { "anomalies" } else if cmd == "detect" { "summary" } else if cmd == "proc-tree" { "proctree" } else if cmd == "scan-dir" { "summary" } else { "json" }
     let opts = default_options()
     let rules_path = ""
     if cmd == "parse" || cmd == "info" { opts.include_xml = false }
@@ -180,10 +182,10 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     if fmt == "xml" {
         opts.include_xml = true
     }
-    let raw = try { std.sys.Fs.read(file_path)? } catch { std.sys.IoError { .. } => {
-        std.sys.Stdio.eprintln("blood-evtx: failed to read '$file_path'")
-        return 1u8
-    } }
+    if cmd == "proc-tree" {
+        if fmt == "json" { fmt = "proctree-json" }
+        else if fmt == "text" || fmt == "summary" { fmt = "proctree" }
+    }
     let extra_rules: Vec<SigmaRule> = if rules_path.len() > 0u64 {
         try { load_rules_from_path(rules_path)? } catch {
             std.sys.IoError { .. } => {
@@ -198,6 +200,61 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     } else {
         []
     }
+    if cmd == "scan-dir" {
+        let entries = try { std.sys.Fs.list(file_path)? } catch {
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("blood-evtx: failed to list directory '$file_path'")
+                return 1u8
+            }
+        }
+        let files_scanned: u64 = 0u64
+        let total_alloc: u64 = 0u64
+        let total_slack: u64 = 0u64
+        let total_errs: u64 = 0u64
+        let total_hits: u64 = 0u64
+        let total_anoms: u64 = 0u64
+        let out = std.bytes.Bytes.with_capacity(2048u64)
+        let is_json = fmt == "json"
+        if is_json {
+            out.push_str("{\"schema\":\"blood-evtx-scandir/v1\",\"version\":")
+            push_json_str(mut out, VERSION)
+            out.push_str(",\"dir\":")
+            push_json_str(mut out, file_path)
+            out.push_str(",\"files\":[")
+        }
+        for e in entries {
+            let nm = e.name
+            if !std.text.ascii_lower_str(nm).ends_with(".evtx") { continue }
+            let full = std.path.join(file_path, nm)
+            let data = try { std.sys.Fs.read(full)? } catch { std.sys.IoError { .. } => continue }
+            let rep = analyze_bytes_with_rules(data.view_of(), full, opts, extra_rules.view_of())
+            if is_json {
+                if files_scanned > 0u64 { out.push_byte(44u8) }
+                out.push_str("{\"file\":")
+                push_json_str(mut out, nm)
+                out.push_str(",\"allocated\":${rep.stats.allocated_records},\"slack\":${rep.stats.slack_records},\"errors\":${rep.stats.record_errors},\"sigma_hits\":${rep.sigma_hits.len()},\"anomalies\":${rep.anomalies.len()}}")
+            } else {
+                out.push_str("${nm}: alloc=${rep.stats.allocated_records} slack=${rep.stats.slack_records} errs=${rep.stats.record_errors} sigma=${rep.sigma_hits.len()} anom=${rep.anomalies.len()}\n")
+            }
+            files_scanned += 1u64
+            total_alloc += rep.stats.allocated_records
+            total_slack += rep.stats.slack_records
+            total_errs += rep.stats.record_errors
+            total_hits += rep.sigma_hits.len()
+            total_anoms += rep.anomalies.len()
+        }
+        if is_json {
+            out.push_str("],\"totals\":{\"files\":${files_scanned},\"allocated\":${total_alloc},\"slack\":${total_slack},\"errors\":${total_errs},\"sigma_hits\":${total_hits},\"anomalies\":${total_anoms}}}\n")
+        } else {
+            out.push_str("TOTAL: files=${files_scanned} alloc=${total_alloc} slack=${total_slack} errs=${total_errs} sigma=${total_hits} anom=${total_anoms}\n")
+        }
+        let _ = try { write_stdout_str(std.text.from_utf8_lossy(out.view_of()))? } catch { std.sys.IoError { .. } => return 1u8 }
+        return 0u8
+    }
+    let raw = try { std.sys.Fs.read(file_path)? } catch { std.sys.IoError { .. } => {
+        std.sys.Stdio.eprintln("blood-evtx: failed to read '$file_path'")
+        return 1u8
+    } }
     let report = analyze_bytes_with_rules(raw.view_of(), file_path, opts, extra_rules.view_of())
 
     if cmd == "carve" {

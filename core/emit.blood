@@ -382,15 +382,132 @@ pub fn emit_xml(r: ScanReport) -> str {
     std.text.from_utf8_lossy(out.view_of())
 }
 
+struct TimelineRow {
+    sort_key: str
+    ts_display: str
+    provenance: str
+    event_id_col: str
+    channel: str
+    computer: str
+    summary: str
+}
+
+fn tl_cmp(a: TimelineRow, b: TimelineRow) -> bool {
+    if a.sort_key < b.sort_key { return true }
+    if a.sort_key > b.sort_key { return false }
+    if a.provenance < b.provenance { return true }
+    if a.provenance > b.provenance { return false }
+    a.summary <= b.summary
+}
+
+fn sort_timeline_rows(mut rows: Vec<TimelineRow>) {
+    let n = rows.len()
+    if n <= 1u64 { return }
+    let width: u64 = 1u64
+    loop {
+        if width >= n { break }
+        let buf: Vec<TimelineRow> = Vec.with_capacity<TimelineRow>(n)
+        let left: u64 = 0u64
+        loop {
+            if left >= n { break }
+            let mid = if left + width < n { left + width } else { n }
+            let right = if left + width * 2u64 < n { left + width * 2u64 } else { n }
+            let i = left
+            let j = mid
+            loop {
+                if i >= mid && j >= right { break }
+                if i >= mid {
+                    buf.push(rows[j].clone())
+                    j += 1u64
+                } else if j >= right {
+                    buf.push(rows[i].clone())
+                    i += 1u64
+                } else if tl_cmp(rows[i], rows[j]) {
+                    buf.push(rows[i].clone())
+                    i += 1u64
+                } else {
+                    buf.push(rows[j].clone())
+                    j += 1u64
+                }
+            }
+            left += width * 2u64
+        }
+        rows = buf
+        width = width * 2u64
+    }
+}
+
 pub fn emit_timeline_md(r: ScanReport) -> str {
+    let key = derive_evtx_sip_key(std.bytes.of_str(r.source_name).view_of())
+    let ev_ts: std.SecureMap<str, str> = std.SecureMap.with_key(key)
+    let ev_ch: std.SecureMap<str, str> = std.SecureMap.with_key(key)
+    let ev_comp: std.SecureMap<str, str> = std.SecureMap.with_key(key)
+    for ev in r.events {
+        let ek = "${ev.chunk_index}:${ev.record_id}"
+        let ts = if ev.time_created.len() > 0u64 { ev.time_created.clone() } else { ev.written_time.clone() }
+        if ts.len() > 0u64 {
+            let _ = ev_ts.insert(ek.clone(), ts)
+        }
+        if ev.channel.len() > 0u64 {
+            let _ = ev_ch.insert(ek.clone(), ev.channel.clone())
+        }
+        if ev.computer.len() > 0u64 {
+            let _ = ev_comp.insert(ek, ev.computer.clone())
+        }
+    }
+
+    let rows: Vec<TimelineRow> = []
+    for h in r.sigma_hits {
+        let sk = if h.timestamp.len() > 0u64 { h.timestamp.clone() } else { "9999-${h.chunk_index}:${h.record_id}" }
+        rows.push(TimelineRow {
+            sort_key: sk
+            ts_display: if h.timestamp.len() > 0u64 { h.timestamp.clone() } else { "chunk ${h.chunk_index}" }
+            provenance: provenance_str(h.provenance)
+            event_id_col: "${h.event_id}"
+            channel: h.channel.clone()
+            computer: h.computer.clone()
+            summary: "**${h.title}** — ${h.matched_summary.replace("|", "\\|")}"
+        })
+    }
+    for a in r.anomalies {
+        let ek = "${a.chunk_index}:${a.record_id}"
+        let ts_opt: Option<str> = try { .Some(ev_ts.get(ek.clone())?) } catch { std.NotFound { .. } => .None }
+        let ts = match ts_opt {
+            .Some(t) => t.clone()
+            .None => "chunk ${a.chunk_index}"
+        }
+        let ch_opt: Option<str> = try { .Some(ev_ch.get(ek.clone())?) } catch { std.NotFound { .. } => .None }
+        let ch = match ch_opt {
+            .Some(c) => c.clone()
+            .None => "-"
+        }
+        let comp_opt: Option<str> = try { .Some(ev_comp.get(ek)?) } catch { std.NotFound { .. } => .None }
+        let comp = match comp_opt {
+            .Some(c) => c.clone()
+            .None => "-"
+        }
+        let sk = match ts_opt {
+            .Some(t) => t.clone()
+            .None => "9999-${a.chunk_index}:${a.record_id}"
+        }
+        let disp = ts
+        rows.push(TimelineRow {
+            sort_key: sk
+            ts_display: disp
+            provenance: "anomaly"
+            event_id_col: a.rule_id.clone()
+            channel: ch
+            computer: comp
+            summary: a.message.replace("|", "\\|")
+        })
+    }
+    sort_timeline_rows(mut rows)
+
     let out = std.bytes.Bytes.with_capacity(2048u64)
     out.push_str("| Timestamp | Provenance | EventID | Channel | Computer | Summary |\n")
     out.push_str("| --- | --- | --- | --- | --- | --- |\n")
-    for h in r.sigma_hits {
-        out.push_str("| `${h.timestamp}` | `${provenance_str(h.provenance)}` | `${h.event_id}` | ${h.channel} | ${h.computer} | **${h.title}** — ${h.matched_summary.replace("|", "\\|")} |\n")
-    }
-    for a in r.anomalies {
-        out.push_str("| `chunk ${a.chunk_index}` | `anomaly` | `${a.rule_id}` | - | - | ${a.message.replace("|", "\\|")} |\n")
+    for row in rows {
+        out.push_str("| `${row.ts_display}` | `${row.provenance}` | `${row.event_id_col}` | ${row.channel} | ${row.computer} | ${row.summary} |\n")
     }
     std.text.from_utf8_lossy(out.view_of())
 }

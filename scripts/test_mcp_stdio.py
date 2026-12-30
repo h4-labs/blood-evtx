@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""End-to-end stdio MCP protocol test for blood-evtx (7 tools + error codes)."""
+"""End-to-end stdio MCP protocol test for blood-evtx (8 tools + error codes)."""
 import json
 import subprocess
 import sys
@@ -17,10 +17,11 @@ reqs = [
     {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "evtx_detect_sigma", "arguments": {"path": EVTX, "format": "json"}}},
     {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "evtx_anomalies", "arguments": {"path": EVTX, "skew_secs": 60}}},
     {"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "evtx_timeline", "arguments": {"path": EVTX}}},
-    {"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "evtx_explain_rule", "arguments": {"rule_id": "EVTX-TAMPER-001"}}},
-    {"jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": {"name": "evtx_missing", "arguments": {}}},
-    {"jsonrpc": "2.0", "id": 11, "method": "nope/method"},
-    {"jsonrpc": "2.0", "id": 12},
+    {"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "evtx_process_tree", "arguments": {"path": EVTX, "format": "proctree-json"}}},
+    {"jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": {"name": "evtx_explain_rule", "arguments": {"rule_id": "EVTX-TAMPER-001"}}},
+    {"jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": {"name": "evtx_missing", "arguments": {}}},
+    {"jsonrpc": "2.0", "id": 12, "method": "nope/method"},
+    {"jsonrpc": "2.0", "id": 13},
 ]
 
 payload = "\n".join(json.dumps(r) for r in reqs) + "\n{bad json\n"
@@ -29,10 +30,10 @@ lines = [ln for ln in proc.stdout.splitlines() if ln.strip()]
 msgs = [json.loads(ln) for ln in lines]
 by_id = {m.get("id"): m for m in msgs}
 
-assert len(msgs) == 13, f"expected 13 responses, got {len(msgs)}: {lines}"
+assert len(msgs) == 14, f"expected 14 responses, got {len(msgs)}: {lines}"
 assert by_id[1]["result"]["serverInfo"]["name"] == "blood-evtx"
 tools = [t["name"] for t in by_id[2]["result"]["tools"]]
-assert len(tools) == 7, f"expected 7 tools, got {tools}"
+assert len(tools) == 8, f"expected 8 tools, got {tools}"
 
 info_json = json.loads(by_id[3]["result"]["content"][0]["text"])
 assert info_json["schema"] == "blood-evtx-report/v1"
@@ -43,10 +44,12 @@ assert "result" in by_id[5]
 assert "result" in by_id[6]
 assert "result" in by_id[7]
 assert "Timestamp" in by_id[8]["result"]["content"][0]["text"]
-assert "1102" in by_id[9]["result"]["content"][0]["text"]
-assert by_id[10]["error"]["code"] == -32602
-assert by_id[11]["error"]["code"] == -32601
-assert by_id[12]["error"]["code"] == -32600
+pt_json = json.loads(by_id[9]["result"]["content"][0]["text"])
+assert pt_json["schema"] == "blood-evtx-proctree/v1"
+assert "1102" in by_id[10]["result"]["content"][0]["text"]
+assert by_id[11]["error"]["code"] == -32602
+assert by_id[12]["error"]["code"] == -32601
+assert by_id[13]["error"]["code"] == -32600
 parse_errs = [m for m in msgs if m.get("id") is None and m.get("error", {}).get("code") == -32700]
 assert len(parse_errs) == 1, f"expected -32700 parse error, got {msgs[-2:]}"
-print(f"MCP STDIO SUITE PASSED: 13/13 checks (7 tools, errors -32600/-32601/-32602/-32700)")
+print(f"MCP STDIO SUITE PASSED: 14/14 checks (8 tools, errors -32600/-32601/-32602/-32700)")

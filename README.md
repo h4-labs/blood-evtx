@@ -1,6 +1,6 @@
 # blood-evtx
 
-Zero-authority Windows EVTX parser, chunk-slack carver, anti-forensic tamper detector, and MITRE-tagged Sigma v2 engine written in pure **Blood `0.0.27`** (`5,264` LOC, `deps: []`, `caps: []` core).
+Zero-authority Windows EVTX parser, chunk-slack carver, anti-forensic tamper detector, process-tree reconstructor, and MITRE-tagged Sigma v2 engine (with ReDoS-proof Thompson NFA `|re`) written in pure **Blood `0.0.27`** (`6,509` LOC, `deps: []`, `caps: []` core).
 
 ## Why this architecture is unique
 
@@ -10,29 +10,32 @@ Zero-authority Windows EVTX parser, chunk-slack carver, anti-forensic tamper det
   - `chunk_walker`: `570` adversarial `(offset, record_size)` transitions verified strictly monotonic (`mutant_caught=true`).
   - `cache_cycles`: all `625` directed 4-node pointer graphs (`2,500` start states) verified terminating (`mutant_caught=true`).
   - `expansion_budget`: shallow DAG (Billion Laughs / CWE-776), wide-template, and depth-33 cases strictly bounded (`mutant_caught=true`).
-- **Freestanding zero-import WebAssembly workbench (`wasm/`):** compiles bit-for-bit reproducibly to `blood-evtx.wasm` (**0 host imports**, `383,983 B` raw / `124,806 B` gzip `-9`), powering the 6-tab offline drag-and-drop workbench at [h4-labs.github.io/blood-evtx](https://h4-labs.github.io/blood-evtx/) (`web/index.html`, strict CSP, zero bytes leave the browser).
+- **Freestanding zero-import WebAssembly workbench (`wasm/`):** compiles bit-for-bit reproducibly to `blood-evtx.wasm` (**0 host imports**, `469,535 B` raw / `153,788 B` gzip `-9`), powering the 7-tab offline drag-and-drop workbench at [h4-labs.github.io/blood-evtx](https://h4-labs.github.io/blood-evtx/) (`web/index.html`, strict CSP, zero bytes leave the browser).
 - **Forensic & defensive hardening:**
   - Pure-Blood IEEE 802.3 CRC32 verification for `ElfFile\0` headers and every `ElfChnk\0` header + events region.
   - Chunk-slack carving past `free_space_offset` with keyed `std.SecureMap` (SipHash-1-3) deduplication, stale-template GUID prefix validation, and readable `EventID`/`Channel` gating (`provenance: "allocated" | "slack" | "recovered"`).
+  - Process-tree reconstruction (`core/proctree.blood`) from Sysmon EventID `1` and Security `4688` (hex & decimal PIDs, `ProcessGuid` primary + `computer|pid` fallback, cycle-safe traversal) flagging suspicious lineage chains (`PTREE-001..004`).
+  - Linear-time Thompson NFA regex engine (`core/regex.blood`) powering Sigma v2 `|re` with bounded pattern/state/input caps — zero backtracking, immune to CWE-1333 ReDoS.
+  - Chronologically sorted unified Markdown `timeline` merging Sigma hits with timestamp-linked anomalies via bottom-up merge sort (`O(n log n)`).
   - Exact 100-ns Windows `FILETIME` ISO-8601 UTC formatting, braced uppercase GUIDs, multi-subauthority SIDs (`S-1-...`), surrogate-safe UTF-16LE, and Windows-1252 decoding.
   - Per-record `ExpansionBudget` (`MAX_TEMPLATE_EXPANSIONS = 4096`, `MAX_EXPANDED_TOKENS = 65536`), `MAX_BINXML_DEPTH = 32`, and cyclic template-reference guards (`EVTX-TAMPER-007`).
   - CWE-1236 spreadsheet formula neutralization in CSV exports.
 
 > **Note:** Blood `0.0.27` is pre-alpha and `blood-evtx` is pre-1.0 (`v0.x`). Always preserve original forensic images and verify acquisition hashes independently.
 
-## Verified metrics (`v0.1.0`)
+## Verified metrics (`v0.2.0`)
 
 | Metric | Value |
 | --- | --- |
-| Codebase size | `5,264` LOC pure Blood (`core/`, `cli/`, `wasm/`) |
-| Release binary (`blood-evtx`) | `587,904 B` (`574 KiB`), `libc.so.6` only, `PIE=true`, `NX=true`, `ASLR=true`, `RWX=false`, `min_glibc=2.34` |
-| WebAssembly (`blood-evtx.wasm`) | `383,983 B` raw / `124,806 B` gzip `-9`, **0 host imports**, reproducible SHA-256 `a4fa3381cfceef3b604ba6a0414e7cd0e4e22fc5e1a7ff450e40c0f321b53ac7` |
+| Codebase size | `6,509` LOC pure Blood (`core/`, `cli/`, `wasm/`) |
+| Release binary (`blood-evtx`) | `677,184 B` (`661 KiB`), ELF64 PIE stripped, `libc.so.6` only |
+| WebAssembly (`blood-evtx.wasm`) | `469,535 B` raw / `153,788 B` gzip `-9`, **0 host imports**, reproducible SHA-256 `6fc909b085c627957873c7124a71a9faa55cef9959d67c7f41e87f9c85d5cad7` |
 | Compiler checks (`blood check`, `blood lint`) | `ok: check`, **`0` lint findings** (`0` errors, `0` warnings, `0` advice) |
-| Unit, formal model, and property tests | `14/14` pass (`blood test`) + `3/3` × `50` seeds (`150` cases) |
-| Coverage-guided fuzzing (`blood test --fuzz 3s`) | `70,382` cases (`0` crashes, `0` hangs) |
+| Unit, formal model, and property tests | `18/18` pass (`blood test`, incl. ReDoS, `|re`, process tree, timeline sort) + `3/3` × `50` seeds (`150` cases) |
+| Coverage-guided fuzzing (`blood test --fuzz 3s`) | `70,994` cases (`115` parser + `45,347` CSV + `25,532` FILETIME; `0` crashes, `0` hangs) |
 | Compile-time capability leak controls | `9/9` rejected with `service_wiring` |
-| MCP stdio test suite | `13/13` checks pass (**7** read-only tools, JSON-RPC errors `-32600/-32601/-32602/-32700`) |
-| Node.js `wasm32` runtime test | `4/4` pass (`0` imports, 8 tamper + 18 Sigma rules, real `1.12 MB` EVTX with `869` alloc + `19` slack) |
+| MCP stdio test suite | `14/14` checks pass (**8** read-only tools, JSON-RPC errors `-32600/-32601/-32602/-32700`) |
+| Multi-host corpus throughput | `220` files (`53.28 MiB`) in `1.34s` (`39.9 MiB/s`), `0` errors; `55` stress files (`13.32 MiB`) in `0.24s` (`55.6 MiB/s`) |
 | Self-audit via `h4-labs/blood-sbom` | `blood_evtx_core`: `none/none`, `blood_evtx_wasm`: `none/none`, `blood_evtx`: `Env,Fs,Stdio` (`0` over-privileged) |
 
 ## Real attack EVTX corpus results (`EVTX-ATTACK-SAMPLES` subset)
@@ -58,7 +61,8 @@ Notable real catches: **19 deleted/unallocated `EventID 5145` records carved** f
 ## Built-in rules & Sigma v2 engine
 
 - **8 anti-forensic / integrity rules (`EVTX-TAMPER-001..008`):** log clearing (`1102`/`104`), chunk CRC32 mismatch, file header/trailing corruption, `EventRecordID` gaps, header vs `TimeCreated` skew / backward jumps, slack-carved record recovery, blocked hostile BinXML (cycles, depth, CWE-776 DAG), and corrupt framing.
-- **18 MITRE-tagged Sigma v2 YAML rules** parsed and evaluated natively (plus custom `--rules FILE|DIR`): supports `|contains`, `|startswith`, `|endswith`, `|all`, `|cased`, `|base64offset` (all 3 byte-shift alignments), `|cidr` (IPv4), `|exists`, numeric comparisons (`|gt`/`|gte`/`|lt`/`|lte`), list/map selections, and boolean conditions (`and`/`or`/`not`/`(...)`/`1 of`/`all of`).
+- **18 MITRE-tagged Sigma v2 YAML rules** parsed and evaluated natively (plus custom `--rules FILE|DIR`): supports `|contains`, `|startswith`, `|endswith`, `|all`, `|cased`, `|base64offset` (all 3 byte-shift alignments), `|cidr` (IPv4), `|exists`, `|re` (linear-time Thompson NFA, ReDoS-proof), numeric comparisons (`|gt`/`|gte`/`|lt`/`|lte`), list/map selections, and boolean conditions (`and`/`or`/`not`/`(...)`/`1 of`/`all of`).
+- **4 process-tree lineage rules (`PTREE-001..004`):** Office/browser/script host spawning shell/LOLBin, chained shell/LOLBin execution, encoded/remote-fetch command lines, and core Windows process (`services.exe`/`svchost.exe`/`winlogon.exe`/`lsass.exe`) spawning shells/LOLBins.
 
 ## Quickstart
 
@@ -72,6 +76,8 @@ blood build main --release -o blood-evtx
 ./blood-evtx carve Security.evtx --format jsonl
 ./blood-evtx anomalies Security.evtx --skew-secs 60 --format json
 ./blood-evtx timeline Security.evtx --rules ./custom-sigma-rules/
+./blood-evtx proc-tree Sysmon.evtx --format text
+./blood-evtx scan-dir ./host_triage_evtx/ --format json
 ./blood-evtx parse Security.evtx --format csv   # CWE-1236 formula-safe
 
 # Run formal invariant verifiers & mutant-kill proofs
@@ -88,7 +94,7 @@ blood build main --release -o blood-evtx
 
 ## MCP tools (read-only stdio JSON-RPC 2.0)
 
-`evtx_info`, `evtx_parse`, `evtx_carve_slack`, `evtx_detect_sigma`, `evtx_anomalies`, `evtx_timeline`, `evtx_explain_rule`.
+`evtx_info`, `evtx_parse`, `evtx_carve_slack`, `evtx_detect_sigma`, `evtx_anomalies`, `evtx_timeline`, `evtx_process_tree`, `evtx_explain_rule`.
 
 ## License
 

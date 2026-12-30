@@ -87,6 +87,7 @@ fn parse_field_spec(raw_key: str) -> (str, MatchOp, bool, bool) {
             "base64offset" => { op = .Base64Offset }
             "cidr" => { op = .Cidr }
             "exists" => { op = .Exists }
+            "re" => { op = .Regex }
             "gt" => { op = .NumGt }
             "gte" => { op = .NumGte }
             "lt" => { op = .NumLt }
@@ -466,6 +467,7 @@ fn match_single_value(val: str, pat: str, op: MatchOp, cs: bool) -> bool {
         }
         .Cidr => match_cidr_ipv4(val, pat)
         .Exists => true
+        .Regex => regex_match(pat, val, cs)
         .NumGt => {
             let a = try { std.num.parse_i64(val.trim())? } catch { std.Malformed { .. } => return false, std.Overflow { .. } => return false }
             let b = try { std.num.parse_i64(pat.trim())? } catch { std.Malformed { .. } => return false, std.Overflow { .. } => return false }

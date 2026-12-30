@@ -276,3 +276,167 @@ test "property csv safe cell always quoted and neutral" (seed: u64, mut t: std.T
     assert !cell.starts_with("\"-")
     assert !cell.starts_with("\"@")
 }
+
+test "thompson nfa regex matches and resists redos" {
+    assert regex_match("^cmd\\.exe$", "cmd.exe", false)
+    assert !regex_match("^cmd\\.exe$", "mycmd.exe", false)
+    assert regex_match("powershell.*-enc(odedcommand)?\\s+[A-Za-z0-9+/=]+", "C:\\Windows\\powershell.exe -EncodedCommand SQBFAFMA", false)
+    assert !regex_match("^POWER", "powershell", true)
+    assert regex_match("^POWER", "POWERSHELL", true)
+    assert regex_match("[^0-9]+\\d{0,}", "abc", false) == false // {0,} literal braces treated safely
+    assert regex_match("[^0-9]+\\d+", "abc123", false)
+    assert !regex_match("[^0-9]+\\d+", "12345", false)
+    assert regex_match("(mshta|rundll32)\\.exe", "RUNDLL32.EXE", false)
+    assert !regex_match("(unclosed", "unclosed", false)
+
+    // CWE-1333 ReDoS check: classic backtracking bomb `(a+)+b` on 4000 'a's runs strictly linear
+    let many_a = std.bytes.Bytes.with_capacity(4000u64)
+    for _ in 0u64..4000u64 {
+        many_a.push_byte(97u8)
+    }
+    let long_s = std.text.from_utf8_lossy(many_a.view_of())
+    assert !regex_match("(a+)+b", long_s, false)
+    assert !regex_match("(a|aa)+$", "${long_s}b", false)
+}
+
+test "sigma v2 regex modifier evaluates yaml rule" {
+    let rule_yaml = """
+title: Encoded PowerShell Regex
+id: test-re-001
+level: high
+detection:
+    selection:
+        EventID: 1
+        CommandLine|re: 'powershell(\\.exe)?\\s+-(enc|encodedcommand)\\s+[A-Za-z0-9+/=]+'
+    condition: selection
+"""
+    let r = match parse_sigma_rule(rule_yaml) {
+        .Ok(parsed) => parsed
+        .Err(_) => {
+            assert false
+            return
+        }
+    }
+    let ev = EvtxEvent {
+        chunk_index: 0u64
+        file_offset: 0u64
+        record_id: 10u64
+        written_filetime: 132000000000000000u64
+        written_time: format_filetime_iso(132000000000000000u64)
+        provenance: .Allocated
+        event_id: 1u32
+        event_id_qualifiers: ""
+        level: "4"
+        channel: "Microsoft-Windows-Sysmon/Operational"
+        provider: "Microsoft-Windows-Sysmon"
+        computer: "WS1"
+        time_created: format_filetime_iso(132000000000000000u64)
+        time_created_filetime: 132000000000000000u64
+        process_id: "4"
+        thread_id: "8"
+        keywords: ""
+        task: ""
+        opcode: ""
+        security_user_id: ""
+        event_data: [KeyValue { key: "CommandLine", value: "powershell.exe -enc AAAA==" }]
+        user_data: []
+        xml: ""
+    }
+    let hits = run_sigma_rules([r], [ev])
+    assert hits.len() == 1u64
+}
+
+test "process tree links sysmon guid 4688 hex pid and flags suspicious chains" {
+    let ts1 = "2026-12-01T10:00:00.0000000Z"
+    let ts2 = "2026-12-01T10:00:01.0000000Z"
+    let ts3 = "2026-12-01T10:00:02.0000000Z"
+    let ev1 = EvtxEvent {
+        chunk_index: 0u64, file_offset: 0u64, record_id: 1u64,
+        written_filetime: 0u64, written_time: ts1.clone(), provenance: .Allocated,
+        event_id: 1u32, event_id_qualifiers: "", level: "4",
+        channel: "Microsoft-Windows-Sysmon/Operational", provider: "Sysmon",
+        computer: "HOST1", time_created: ts1, time_created_filetime: 0u64,
+        process_id: "1", thread_id: "1", keywords: "", task: "", opcode: "", security_user_id: "",
+        event_data: [
+            KeyValue { key: "ProcessGuid", value: "{AAA}" },
+            KeyValue { key: "ProcessId", value: "100" },
+            KeyValue { key: "Image", value: "C:\\Windows\\System32\\cmd.exe" },
+            KeyValue { key: "ParentImage", value: "C:\\Program Files\\Microsoft Office\\WINWORD.EXE" },
+            KeyValue { key: "ParentProcessId", value: "50" },
+            KeyValue { key: "ParentProcessGuid", value: "{000}" },
+            KeyValue { key: "CommandLine", value: "cmd.exe /c whoami" },
+        ],
+        user_data: [], xml: ""
+    }
+    let ev2 = EvtxEvent {
+        chunk_index: 0u64, file_offset: 0u64, record_id: 2u64,
+        written_filetime: 0u64, written_time: ts2.clone(), provenance: .Allocated,
+        event_id: 1u32, event_id_qualifiers: "", level: "4",
+        channel: "Microsoft-Windows-Sysmon/Operational", provider: "Sysmon",
+        computer: "HOST1", time_created: ts2, time_created_filetime: 0u64,
+        process_id: "1", thread_id: "1", keywords: "", task: "", opcode: "", security_user_id: "",
+        event_data: [
+            KeyValue { key: "ProcessGuid", value: "{BBB}" },
+            KeyValue { key: "ProcessId", value: "200" },
+            KeyValue { key: "Image", value: "C:\\Windows\\System32\\powershell.exe" },
+            KeyValue { key: "ParentImage", value: "C:\\Windows\\System32\\cmd.exe" },
+            KeyValue { key: "ParentProcessId", value: "100" },
+            KeyValue { key: "ParentProcessGuid", value: "{AAA}" },
+            KeyValue { key: "CommandLine", value: "powershell.exe -enc SQBFAFMA" },
+        ],
+        user_data: [], xml: ""
+    }
+    let ev3 = EvtxEvent {
+        chunk_index: 0u64, file_offset: 0u64, record_id: 3u64,
+        written_filetime: 0u64, written_time: ts3.clone(), provenance: .Allocated,
+        event_id: 4688u32, event_id_qualifiers: "", level: "0",
+        channel: "Security", provider: "Microsoft-Windows-Security-Auditing",
+        computer: "HOST1", time_created: ts3, time_created_filetime: 0u64,
+        process_id: "4", thread_id: "1", keywords: "", task: "", opcode: "", security_user_id: "",
+        event_data: [
+            KeyValue { key: "NewProcessId", value: "0x12c" },
+            KeyValue { key: "ProcessId", value: "0xc8" },
+            KeyValue { key: "NewProcessName", value: "C:\\Windows\\System32\\cmd.exe" },
+            KeyValue { key: "ParentProcessName", value: "C:\\Windows\\System32\\services.exe" },
+            KeyValue { key: "CommandLine", value: "cmd.exe /c echo hi" },
+        ],
+        user_data: [], xml: ""
+    }
+    assert parse_pid_u64("0x12c") == 300u64
+    let rep = parse_evtx_bytes([], "test.evtx", default_options())
+    rep.events = [ev1, ev2, ev3]
+    let pt = build_process_tree(rep)
+    assert pt.nodes.len() == 3u64
+    assert pt.roots.len() == 1u64
+    assert pt.nodes[0].children.len() == 1u64
+    assert pt.nodes[1].children.len() == 1u64
+    assert pt.alerts.len() >= 4u64
+    let js = emit_process_tree_json(rep)
+    assert js.contains("PTREE-001") && js.contains("PTREE-003") && js.contains("PTREE-004")
+}
+
+test "timeline sorts sigma hits and timestamped anomalies chronologically" {
+    let rep = parse_evtx_bytes([], "tl.evtx", default_options())
+    let ev_mid = EvtxEvent {
+        chunk_index: 0u64, file_offset: 0u64, record_id: 2u64,
+        written_filetime: 0u64, written_time: "2026-12-01T10:00:02Z", provenance: .Allocated,
+        event_id: 1102u32, event_id_qualifiers: "", level: "4",
+        channel: "Security", provider: "Sec", computer: "PC1",
+        time_created: "2026-12-01T10:00:02Z", time_created_filetime: 0u64,
+        process_id: "", thread_id: "", keywords: "", task: "", opcode: "", security_user_id: "",
+        event_data: [], user_data: [], xml: ""
+    }
+    rep.events = [ev_mid]
+    rep.sigma_hits = [
+        SigmaHit { rule_id: "r2", title: "Late", level: .High, tags: [], chunk_index: 0u64, record_id: 3u64, event_id: 3u32, channel: "Security", computer: "PC1", timestamp: "2026-12-01T10:00:03Z", provenance: .Allocated, matched_summary: "late" },
+        SigmaHit { rule_id: "r1", title: "Early", level: .High, tags: [], chunk_index: 0u64, record_id: 1u64, event_id: 1u32, channel: "Security", computer: "PC1", timestamp: "2026-12-01T10:00:01Z", provenance: .Allocated, matched_summary: "early" },
+    ]
+    rep.anomalies = [
+        Anomaly { rule_id: "EVTX-TAMPER-001", severity: .Critical, chunk_index: 0u64, record_id: 2u64, file_offset: 0u64, message: "Cleared", evidence: "" }
+    ]
+    let md = emit_timeline_md(rep)
+    let p1 = md.find("Early")?
+    let p2 = md.find("EVTX-TAMPER-001")?
+    let p3 = md.find("Late")?
+    assert p1 < p2 && p2 < p3
+}

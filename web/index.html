@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:;">
-<title>blood-evtx v0.1.0 — Offline Zero-Import EVTX Forensics Workbench</title>
+<title>blood-evtx v0.2.0 — Offline Zero-Import EVTX Forensics Workbench</title>
 <style>
   :root { --bg:#0d1117; --panel:#161b22; --line:#30363d; --fg:#e6edf3; --dim:#8b949e; --accent:#f85149; --ok:#3fb950; --warn:#d29922; --hi:#ff7b72; --blue:#58a6ff; }
   * { box-sizing:border-box; }
@@ -45,7 +45,7 @@
 </head>
 <body>
 <header>
-  <div class="brand">blood-evtx <span class="badge">v0.1.0</span> <span class="badge ok" id="wasmBadge">loading wasm...</span></div>
+  <div class="brand">blood-evtx <span class="badge">v0.2.0</span> <span class="badge ok" id="wasmBadge">loading wasm...</span></div>
   <div><span class="badge">0 WASM imports</span> <span class="badge">caps: [] core</span> <span class="badge">100% offline</span></div>
 </header>
 <main>
@@ -62,6 +62,7 @@
     <button class="tab" data-tab="sigma">Sigma Hits</button>
     <button class="tab" data-tab="events">Events</button>
     <button class="tab" data-tab="slack">Slack Carved</button>
+    <button class="tab" data-tab="proctree">Process Tree</button>
     <button class="tab" data-tab="anomalies">Tamper Anomalies</button>
     <button class="tab" data-tab="export">Export</button>
   </div>
@@ -70,6 +71,7 @@
   <section id="panel-sigma" class="hidden"></section>
   <section id="panel-events" class="hidden"></section>
   <section id="panel-slack" class="hidden"></section>
+  <section id="panel-proctree" class="hidden"></section>
   <section id="panel-anomalies" class="hidden"></section>
   <section id="panel-export" class="hidden"></section>
 
@@ -181,6 +183,14 @@ Rules loaded: ${st.rules_loaded}  Record errors: ${st.record_errors}  ID gaps: $
     renderEventsTable(rep.events, "panel-events", true);
     renderEventsTable(rep.events.filter(e => e.provenance === "slack" || e.provenance === "recovered"), "panel-slack", false);
 
+    // Process Tree
+    try {
+      const ptTxt = callWasm(lastBytes, lastName, "proctree");
+      $("panel-proctree").innerHTML = `<pre class="out">${esc(ptTxt)}</pre>`;
+    } catch (e) {
+      $("panel-proctree").innerHTML = `<div class="status">Process tree error: ${esc(e.message)}</div>`;
+    }
+
     // Anomalies
     const aRows = rep.anomalies.map(a => `<tr><td><span class="sev ${esc(a.severity)}">${esc(a.severity)}</span></td><td>${esc(a.rule_id)}</td><td>${a.chunk_index}</td><td>${a.record_id}</td><td>${a.file_offset}</td><td>${esc(a.message)}</td><td>${esc(a.evidence)}</td></tr>`).join("");
     $("panel-anomalies").innerHTML = aRows
@@ -195,6 +205,7 @@ Rules loaded: ${st.rules_loaded}  Record errors: ${st.record_errors}  ID gaps: $
         <button class="btn" data-fmt="csv">CSV (CWE-1236 Safe)</button>
         <button class="btn" data-fmt="sarif">SARIF 2.1.0</button>
         <button class="btn" data-fmt="timeline">Timeline Markdown</button>
+        <button class="btn" data-fmt="proctree-json">Process Tree JSON</button>
         <button class="btn" data-fmt="xml">Event XML</button>
         <button class="btn" id="dlBtn">Download</button>
       </div>
@@ -258,7 +269,7 @@ Rules loaded: ${st.rules_loaded}  Record errors: ${st.record_errors}  ID gaps: $
     if (!btn) return;
     const t = btn.dataset.tab;
     document.querySelectorAll("button.tab").forEach(b => b.classList.toggle("active", b === btn));
-    ["overview","sigma","events","slack","anomalies","export"].forEach(k => {
+    ["overview","sigma","events","slack","proctree","anomalies","export"].forEach(k => {
       $(`panel-${k}`).classList.toggle("hidden", k !== t);
     });
   });

@@ -72,7 +72,9 @@ if (evtxPath && fs.existsSync(evtxPath)) {
   const rep = JSON.parse(await runCall(evtx, evtxPath, "json"));
   assert.equal(rep.file_header.valid_magic, true);
   assert.ok(rep.stats.allocated_records + rep.stats.slack_records > 0);
-  console.log(`PASS [4/4]: real EVTX parsed in 0-import wasm32 (alloc=${rep.stats.allocated_records}, slack=${rep.stats.slack_records}, sigma=${rep.sigma_hits.length}, anom=${rep.anomalies.length})`);
+  const pt = JSON.parse(await runCall(evtx, evtxPath, "proctree-json"));
+  assert.equal(pt.schema, "blood-evtx-proctree/v1");
+  console.log(`PASS [4/4]: real EVTX + proctree in 0-import wasm32 (alloc=${rep.stats.allocated_records}, slack=${rep.stats.slack_records}, sigma=${rep.sigma_hits.length}, anom=${rep.anomalies.length}, procs=${pt.nodes.length}, alerts=${pt.alerts.length})`);
 } else {
   console.log(`PASS [4/4]: skipped real EVTX (no file arg)`);
 }

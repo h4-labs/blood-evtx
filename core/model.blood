@@ -165,6 +165,7 @@ pub enum MatchOp {
     Base64Offset
     Cidr
     Exists
+    Regex
     NumGt
     NumGte
     NumLt
