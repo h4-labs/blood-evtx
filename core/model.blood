@@ -260,6 +260,18 @@ pub struct ParseStats {
 }
 
 @derive(Eq, Show)
+pub struct EvtxCorrelation {
+    pub rule_id: str
+    pub title: str
+    pub severity: Severity
+    pub computer: str
+    pub timestamp: str
+    pub tags: Vec<str>
+    pub evidence: Vec<str>
+    pub summary: str
+}
+
+@derive(Eq, Show)
 pub struct ScanReport {
     pub source_name: str
     pub file_header: EvtxFileHeader
@@ -267,6 +279,7 @@ pub struct ScanReport {
     pub events: Vec<EvtxEvent>
     pub anomalies: Vec<Anomaly>
     pub sigma_hits: Vec<SigmaHit>
+    pub correlations: Vec<EvtxCorrelation>
     pub stats: ParseStats
     pub rules_loaded: u64
     pub warnings: Vec<str>

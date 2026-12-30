@@ -80,8 +80,14 @@ pub fn emit_summary(r: ScanReport) -> str {
     out.push_str("Records: allocated=${r.stats.allocated_records} slack=${r.stats.slack_records} recovered=${r.stats.recovered_records} errors=${r.stats.record_errors}")
     out.push_str(" guards(cwe776=${r.stats.template_budget_blocks} depth=${r.stats.binxml_depth_blocks} cycles=${r.stats.cycle_stops})")
     out.push_byte(10u8)
-    out.push_str("Detections: sigma_hits=${r.sigma_hits.len()} (rules=${r.rules_loaded}) anomalies=${r.anomalies.len()} log_clears=${r.stats.log_clear_events} id_gaps=${r.stats.record_id_gaps} timestomp=${r.stats.timestomp_anomalies}")
+    out.push_str("Detections: sigma_hits=${r.sigma_hits.len()} (rules=${r.rules_loaded}) correlations=${r.correlations.len()} anomalies=${r.anomalies.len()} log_clears=${r.stats.log_clear_events} id_gaps=${r.stats.record_id_gaps} timestomp=${r.stats.timestomp_anomalies}")
     out.push_byte(10u8)
+    if r.correlations.len() > 0u64 {
+        out.push_str("\nCorrelations:\n")
+        for c in r.correlations {
+            out.push_str("  [${severity_str(c.severity)}] ${c.rule_id} ${c.title} (${c.computer}): ${c.summary}\n")
+        }
+    }
     if r.sigma_hits.len() > 0u64 {
         out.push_str("\nSigma Hits:\n")
         let limit = if r.sigma_hits.len() > 40u64 { 40u64 } else { r.sigma_hits.len() }
@@ -187,6 +193,34 @@ pub fn emit_report_json(r: ScanReport) -> str {
         push_json_str(mut out, provenance_str(h.provenance))
         out.push_str(",\"summary\":")
         push_json_str(mut out, h.matched_summary)
+        out.push_byte(125u8)
+    }
+    out.push_str("],\"correlations\":[")
+    for i in 0u64..r.correlations.len() {
+        if i > 0u64 { out.push_byte(44u8) }
+        let c = r.correlations[i]
+        out.push_str("{\"rule_id\":")
+        push_json_str(mut out, c.rule_id)
+        out.push_str(",\"title\":")
+        push_json_str(mut out, c.title)
+        out.push_str(",\"severity\":")
+        push_json_str(mut out, severity_str(c.severity))
+        out.push_str(",\"computer\":")
+        push_json_str(mut out, c.computer)
+        out.push_str(",\"timestamp\":")
+        push_json_str(mut out, c.timestamp)
+        out.push_str(",\"tags\":[")
+        for ti in 0u64..c.tags.len() {
+            if ti > 0u64 { out.push_byte(44u8) }
+            push_json_str(mut out, c.tags[ti])
+        }
+        out.push_str("],\"evidence\":[")
+        for ei in 0u64..c.evidence.len() {
+            if ei > 0u64 { out.push_byte(44u8) }
+            push_json_str(mut out, c.evidence[ei])
+        }
+        out.push_str("],\"summary\":")
+        push_json_str(mut out, c.summary)
         out.push_byte(125u8)
     }
     out.push_str("],\"anomalies\":[")
@@ -349,6 +383,24 @@ pub fn emit_sarif(r: ScanReport) -> str {
         }
         out.push_str("]}}")
     }
+    for cr in builtin_corr_rule_docs() {
+        out.push_str(",{\"id\":")
+        push_json_str(mut out, cr.rule_id)
+        out.push_str(",\"name\":")
+        push_json_str(mut out, cr.title)
+        out.push_str(",\"shortDescription\":{\"text\":")
+        push_json_str(mut out, cr.title)
+        out.push_str("},\"fullDescription\":{\"text\":")
+        push_json_str(mut out, cr.description)
+        out.push_str("},\"help\":{\"text\":")
+        push_json_str(mut out, cr.remediation)
+        out.push_str("},\"properties\":{\"tags\":[")
+        for ti in 0u64..cr.mitre_tags.len() {
+            if ti > 0u64 { out.push_byte(44u8) }
+            push_json_str(mut out, cr.mitre_tags[ti])
+        }
+        out.push_str("]}}")
+    }
     out.push_str("]}},\"results\":[")
     let first = true
     for a in r.anomalies {
@@ -391,6 +443,29 @@ pub fn emit_sarif(r: ScanReport) -> str {
         for ti in 0u64..h.tags.len() {
             if ti > 0u64 { out.push_byte(44u8) }
             push_json_str(mut out, h.tags[ti])
+        }
+        out.push_str("]}}")
+    }
+    for c in r.correlations {
+        if !first { out.push_byte(44u8) }
+        first = false
+        let lvl = match c.severity { .Critical => "error", .High => "error", .Medium => "warning", _ => "note" }
+        out.push_str("{\"ruleId\":")
+        push_json_str(mut out, c.rule_id)
+        out.push_str(",\"level\":")
+        push_json_str(mut out, lvl)
+        out.push_str(",\"message\":{\"text\":")
+        push_json_str(mut out, "${c.title}: ${c.summary}")
+        out.push_str("},\"locations\":[{\"physicalLocation\":{\"artifactLocation\":{\"uri\":")
+        push_json_str(mut out, r.source_name)
+        out.push_str("}}}],\"properties\":{\"host\":")
+        push_json_str(mut out, c.computer)
+        out.push_str(",\"timestamp\":")
+        push_json_str(mut out, c.timestamp)
+        out.push_str(",\"tags\":[")
+        for ti in 0u64..c.tags.len() {
+            if ti > 0u64 { out.push_byte(44u8) }
+            push_json_str(mut out, c.tags[ti])
         }
         out.push_str("]}}")
     }
@@ -605,6 +680,51 @@ pub fn emit_rules_json() -> str {
     try { out.to_str()? } catch { std.Malformed { .. } => "{}" }
 }
 
+pub fn emit_correlations_text(r: ScanReport) -> str {
+    let out = std.bytes.Bytes.with_capacity(1024u64)
+    out.push_str("blood-evtx ${VERSION} correlations | ${r.source_name} (count=${r.correlations.len()})\n")
+    for c in r.correlations {
+        out.push_str("  [${severity_str(c.severity)}] ${c.rule_id} ${c.title} (${c.computer} ${c.timestamp})\n")
+        out.push_str("    ${c.summary}\n")
+        for ev in c.evidence {
+            out.push_str("    - $ev\n")
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn emit_correlations_json(r: ScanReport) -> str {
+    let out = std.bytes.Bytes.with_capacity(1024u64)
+    out.push_str("{\"schema\":\"blood-evtx-correlations/v1\",\"version\":")
+    push_json_str(mut out, VERSION)
+    out.push_str(",\"source\":")
+    push_json_str(mut out, r.source_name)
+    out.push_str(",\"correlations\":[")
+    for i in 0u64..r.correlations.len() {
+        if i > 0u64 { out.push_byte(44u8) }
+        let c = r.correlations[i]
+        out.push_str("{\"rule_id\":")
+        push_json_str(mut out, c.rule_id)
+        out.push_str(",\"title\":")
+        push_json_str(mut out, c.title)
+        out.push_str(",\"severity\":")
+        push_json_str(mut out, severity_str(c.severity))
+        out.push_str(",\"computer\":")
+        push_json_str(mut out, c.computer)
+        out.push_str(",\"timestamp\":")
+        push_json_str(mut out, c.timestamp)
+        out.push_str(",\"tags\":[")
+        for ti in 0u64..c.tags.len() { if ti > 0u64 { out.push_byte(44u8) }; push_json_str(mut out, c.tags[ti]) }
+        out.push_str("],\"evidence\":[")
+        for ei in 0u64..c.evidence.len() { if ei > 0u64 { out.push_byte(44u8) }; push_json_str(mut out, c.evidence[ei]) }
+        out.push_str("],\"summary\":")
+        push_json_str(mut out, c.summary)
+        out.push_byte(125u8)
+    }
+    out.push_str("]}")
+    try { out.to_str()? } catch { std.Malformed { .. } => "{}" }
+}
+
 pub fn emit_tags_summary(as_json: bool) -> str {
     let key = derive_evtx_sip_key(std.bytes.of_str("blood-evtx-tags").view_of())
     let counts: std.SecureMap<str, u64> = std.SecureMap.with_key(key)
@@ -623,6 +743,16 @@ pub fn emit_tags_summary(as_json: bool) -> str {
     let srules = load_builtin_sigma_rules()
     for s in srules {
         for tg in s.tags {
+            let k = std.text.ascii_lower_str(tg)
+            let cur_opt: Option<u64> = try { .Some(counts.get(k.clone())?) } catch { std.NotFound { .. } => .None }
+            match cur_opt {
+                .Some(c) => { let _ = counts.insert(k, c + 1u64) }
+                .None => { let _ = counts.insert(k.clone(), 1u64); order.push(k) }
+            }
+        }
+    }
+    for cr in builtin_corr_rule_docs() {
+        for tg in cr.mitre_tags {
             let k = std.text.ascii_lower_str(tg)
             let cur_opt: Option<u64> = try { .Some(counts.get(k.clone())?) } catch { std.NotFound { .. } => .None }
             match cur_opt {

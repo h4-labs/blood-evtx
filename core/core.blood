@@ -1,6 +1,6 @@
 // Unified pure-Blood facade for blood-evtx (deps: [], caps: []).
 
-pub const VERSION: str = "0.3.0"
+pub const VERSION: str = "0.4.0"
 
 pub fn render_report(report: ScanReport, fmt: str) -> Result<str, str> {
     let f = std.text.ascii_lower_str(fmt.trim())
@@ -17,7 +17,9 @@ pub fn render_report(report: ScanReport, fmt: str) -> Result<str, str> {
         "anomalies" => .Ok(emit_anomalies_json(report))
         "proctree" => .Ok(emit_process_tree_text(report))
         "proctree-json" => .Ok(emit_process_tree_json(report))
-        _ => .Err("unsupported format '$fmt' (expected summary|json|jsonl|csv|sarif|xml|timeline|anomalies|proctree|proctree-json)")
+        "correlate" => .Ok(emit_correlations_text(report))
+        "correlate-json" => .Ok(emit_correlations_json(report))
+        _ => .Err("unsupported format '$fmt' (expected summary|json|jsonl|csv|sarif|xml|timeline|anomalies|proctree|proctree-json|correlate|correlate-json)")
     }
 }
 
@@ -46,6 +48,7 @@ pub fn analyze_bytes_with_rules(
             report.sigma_hits.push(h.clone())
         }
     }
+    report.correlations = correlate_events(report.events.view_of(), report.anomalies.view_of())
     report
 }
 

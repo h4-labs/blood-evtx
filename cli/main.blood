@@ -17,6 +17,7 @@ fn usage() needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("  blood-evtx anomalies <FILE.evtx> [--skew-secs N] [--format json|summary|sarif]")
     std.sys.Stdio.eprintln("  blood-evtx timeline <FILE.evtx> [--rules FILE|DIR] [--no-slack]")
     std.sys.Stdio.eprintln("  blood-evtx proc-tree <FILE.evtx> [--format text|json] [--no-slack]")
+    std.sys.Stdio.eprintln("  blood-evtx correlate <FILE.evtx> [--format text|json|sarif] [--no-slack]")
     std.sys.Stdio.eprintln("  blood-evtx scan-dir <DIR> [--format summary|json] [--rules FILE|DIR] [--no-slack]")
     std.sys.Stdio.eprintln("  blood-evtx verify-models")
     std.sys.Stdio.eprintln("  blood-evtx rules [--format json]")
@@ -109,6 +110,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             for s in srules {
                 let _ = try { write_stdout_str("${s.id} [${severity_str(s.level)}] ${s.title}\n")? } catch { std.sys.IoError { .. } => return 1u8 }
             }
+            for cr in builtin_corr_rule_docs() {
+                let _ = try { write_stdout_str("${cr.rule_id} [${severity_str(cr.severity)}] ${cr.title}\n")? } catch { std.sys.IoError { .. } => return 1u8 }
+            }
         }
         return 0u8
     }
@@ -140,18 +144,25 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
                 return 0u8
             }
         }
+        match find_corr_rule_doc(rid) {
+            .Some(d) => {
+                let _ = try { write_stdout_str("${d.rule_id} - ${d.title} [${severity_str(d.severity)}]\nCategory: ${d.category}\nDescription: ${d.description}\nRemediation: ${d.remediation}\n")? } catch { std.sys.IoError { .. } => return 1u8 }
+                return 0u8
+            }
+            .None => {}
+        }
         std.sys.Stdio.eprintln("blood-evtx: unknown rule '$rid'")
         return 1u8
     }
 
-    if cmd != "info" && cmd != "parse" && cmd != "carve" && cmd != "detect" && cmd != "anomalies" && cmd != "timeline" && cmd != "proc-tree" && cmd != "scan-dir" {
+    if cmd != "info" && cmd != "parse" && cmd != "carve" && cmd != "detect" && cmd != "anomalies" && cmd != "timeline" && cmd != "proc-tree" && cmd != "correlate" && cmd != "scan-dir" {
         std.sys.Stdio.eprintln("blood-evtx: unknown command '$cmd'")
         usage()
         return 2u8
     }
 
     let file_path = ""
-    let fmt = if cmd == "timeline" { "timeline" } else if cmd == "anomalies" { "anomalies" } else if cmd == "detect" { "summary" } else if cmd == "proc-tree" { "proctree" } else if cmd == "scan-dir" { "summary" } else { "json" }
+    let fmt = if cmd == "timeline" { "timeline" } else if cmd == "anomalies" { "anomalies" } else if cmd == "detect" { "summary" } else if cmd == "proc-tree" { "proctree" } else if cmd == "correlate" { "correlate" } else if cmd == "scan-dir" { "summary" } else { "json" }
     let opts = default_options()
     let rules_path = ""
     let tag_filter = ""
@@ -202,6 +213,10 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     if cmd == "proc-tree" {
         if fmt == "json" { fmt = "proctree-json" }
         else if fmt == "text" || fmt == "summary" { fmt = "proctree" }
+    }
+    if cmd == "correlate" {
+        if fmt == "json" { fmt = "correlate-json" }
+        else if fmt == "text" || fmt == "summary" { fmt = "correlate" }
     }
     let extra_rules: Vec<SigmaRule> = if rules_path.len() > 0u64 {
         try { load_rules_from_path(rules_path)? } catch {

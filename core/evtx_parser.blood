@@ -388,6 +388,7 @@ pub fn parse_evtx_bytes(data: [u8], source_name: str, opts: AnalyzeOptions) -> S
             events: events
             anomalies: anomalies
             sigma_hits: sigma_hits
+            correlations: []
             stats: stats
             rules_loaded: 0u64
             warnings: warnings
@@ -443,6 +444,7 @@ pub fn parse_evtx_bytes(data: [u8], source_name: str, opts: AnalyzeOptions) -> S
         events: events
         anomalies: anomalies
         sigma_hits: sigma_hits
+        correlations: []
         stats: stats
         rules_loaded: 0u64
         warnings: warnings

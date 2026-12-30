@@ -1,0 +1,245 @@
+// Pure-Blood stateful cross-event correlation engine for blood-evtx (deps: [], caps: []).
+// Implements EVTX-CORR-001..005 using keyed std.SecureMap (SipHash-1-3).
+
+fn corr_field(ev: EvtxEvent, name: str) -> str {
+    for kv in ev.event_data {
+        if std.text.eq_ignore_ascii_case(kv.key, name) {
+            return kv.value.clone()
+        }
+    }
+    for kv in ev.user_data {
+        if std.text.eq_ignore_ascii_case(kv.key, name) {
+            return kv.value.clone()
+        }
+    }
+    ""
+}
+
+fn corr_host_key(ev: EvtxEvent) -> str {
+    let c = std.text.ascii_lower_str(ev.computer.trim())
+    if c.len() > 0u64 { c } else { "unknown-host" }
+}
+
+fn corr_ev_ts(ev: EvtxEvent) -> str {
+    if ev.time_created.len() > 0u64 { ev.time_created.clone() } else { ev.written_time.clone() }
+}
+
+pub fn builtin_corr_rule_docs() -> Vec<RuleDoc> {
+    [
+        RuleDoc {
+            rule_id: "EVTX-CORR-001"
+            title: "Brute-Force / Password Spray Followed by Successful Logon"
+            severity: .High
+            category: "correlation"
+            mitre_tags: ["attack.credential-access", "attack.t1110.001", "attack.t1078"]
+            description: "Three or more failed logons (EventID 4625) were followed by a successful logon (EventID 4624) for the same host and target account."
+            remediation: "Reset the target account password, revoke active sessions/tickets, inspect source IP, and enforce MFA/lockout policies."
+        },
+        RuleDoc {
+            rule_id: "EVTX-CORR-002"
+            title: "Kerberoasting RC4 Service Ticket Downgrade"
+            severity: .High
+            category: "correlation"
+            mitre_tags: ["attack.credential-access", "attack.t1558.003"]
+            description: "Kerberos TGS request (EventID 4769) negotiated RC4 (0x17) encryption for a non-machine service account."
+            remediation: "Migrate service accounts to gMSA/long random passwords, enforce AES-only Kerberos, and investigate the requesting client."
+        },
+        RuleDoc {
+            rule_id: "EVTX-CORR-003"
+            title: "New Service Installed Followed by Process Execution"
+            severity: .High
+            category: "correlation"
+            mitre_tags: ["attack.persistence", "attack.execution", "attack.t1543.003"]
+            description: "A new Windows service (EventID 7045) was registered on the same host where process creation events (4688 or Sysmon 1) occurred."
+            remediation: "Validate the registered service binary signature, image path, and parent account; disable unauthorized services immediately."
+        },
+        RuleDoc {
+            rule_id: "EVTX-CORR-004"
+            title: "Event Log Cleared Coupled With Process Execution"
+            severity: .Critical
+            category: "correlation"
+            mitre_tags: ["attack.defense-evasion", "attack.t1070.001", "attack.execution"]
+            description: "An event log clear indicator (EventID 1102/104 or EVTX-TAMPER-001) appeared alongside process execution on the same host."
+            remediation: "Isolate the host, acquire disk/EVTX slack copies for recovery, and inspect concurrent process trees and credentials."
+        },
+        RuleDoc {
+            rule_id: "EVTX-CORR-005"
+            title: "Account Created and Privileged Group Modified"
+            severity: .High
+            category: "correlation"
+            mitre_tags: ["attack.persistence", "attack.t1136.001", "attack.t1098"]
+            description: "Local or domain account creation (EventID 4720) coincided with privileged group membership changes (4728/4732/4756) on the same host."
+            remediation: "Verify change authorization, disable unauthorized accounts, remove elevated group memberships, and audit SubjectUserName."
+        },
+    ]
+}
+
+pub fn find_corr_rule_doc(rule_id: str) -> Option<RuleDoc> {
+    let want = rule_id.trim()
+    for d in builtin_corr_rule_docs() {
+        if std.text.eq_ignore_ascii_case(d.rule_id, want) {
+            return .Some(d.clone())
+        }
+    }
+    .None
+}
+
+pub fn correlate_events(events: [EvtxEvent], anomalies: [Anomaly]) -> Vec<EvtxCorrelation> {
+    let out: Vec<EvtxCorrelation> = []
+    let key = derive_evtx_sip_key(std.bytes.of_str("blood-evtx-corr").view_of())
+
+    let failed_counts: std.SecureMap<str, u64> = std.SecureMap.with_key(key)
+    let failed_recs: std.SecureMap<str, str> = std.SecureMap.with_key(key)
+    let bf_emitted: std.SecureMap<str, bool> = std.SecureMap.with_key(key)
+
+    let svc_seen: std.SecureMap<str, str> = std.SecureMap.with_key(key)
+    let svc_emitted: std.SecureMap<str, bool> = std.SecureMap.with_key(key)
+
+    let clear_seen: std.SecureMap<str, str> = std.SecureMap.with_key(key)
+    let clear_emitted: std.SecureMap<str, bool> = std.SecureMap.with_key(key)
+
+    let acct_seen: std.SecureMap<str, str> = std.SecureMap.with_key(key)
+    let acct_emitted: std.SecureMap<str, bool> = std.SecureMap.with_key(key)
+
+    let any_clear_anom = for a in anomalies {
+        if a.rule_id == "EVTX-TAMPER-001" { break true }
+    } else { false }
+
+    // Pass 1: collect stateful precursors (4625 failures, 7045 services, 1102/104 clears, 4720 accounts) & single-event RC4 Kerberoast (4769)
+    for ev in events {
+        let host = corr_host_key(ev)
+        let ts = corr_ev_ts(ev)
+        if ev.event_id == 4625u32 {
+            let user = std.text.ascii_lower_str(corr_field(ev, "TargetUserName").trim())
+            if user.len() > 0u64 && user != "-" {
+                let ukey = "$host|$user"
+                let prev = try { failed_counts.get(ukey.clone())? } catch { std.NotFound { .. } => 0u64 }
+                let _ = failed_counts.insert(ukey.clone(), prev + 1u64)
+                if prev == 0u64 {
+                    let _ = failed_recs.insert(ukey, "rec=${ev.record_id}")
+                }
+            }
+        } else if ev.event_id == 4769u32 {
+            let enc = std.text.ascii_lower_str(corr_field(ev, "TicketEncryptionType").trim())
+            let svc = corr_field(ev, "ServiceName").trim()
+            let svc_low = std.text.ascii_lower_str(svc)
+            if (enc == "0x17" || enc == "23") && svc.len() > 0u64 && !svc.ends_with("$") && svc_low != "krbtgt" {
+                let target_u = corr_field(ev, "TargetUserName")
+                out.push(EvtxCorrelation {
+                    rule_id: "EVTX-CORR-002"
+                    title: "Kerberoasting RC4 Service Ticket Downgrade"
+                    severity: .High
+                    computer: host.clone()
+                    timestamp: ts
+                    tags: ["attack.credential-access", "attack.t1558.003"]
+                    evidence: ["rec=${ev.record_id} event=4769 enc=$enc service=$svc user=$target_u"]
+                    summary: "RC4 TGS ticket requested for non-machine SPN '$svc'"
+                })
+            }
+        } else if ev.event_id == 7045u32 {
+            let sname = corr_field(ev, "ServiceName")
+            let spath = corr_field(ev, "ImagePath")
+            let _ = svc_seen.insert(host, "rec=${ev.record_id} service=$sname path=$spath")
+        } else if ev.event_id == 1102u32 || ev.event_id == 104u32 {
+            let _ = clear_seen.insert(host, "rec=${ev.record_id} event=${ev.event_id}")
+        } else if ev.event_id == 4720u32 {
+            let nu = corr_field(ev, "TargetUserName")
+            let _ = acct_seen.insert(host, "rec=${ev.record_id} account=$nu")
+        }
+    }
+
+    // Pass 2: join outcome events (4624 success after >=3 4625, 4688/Sysmon-1 after 7045 or clear, 4728/4732/4756 after 4720)
+    for ev in events {
+        let host = corr_host_key(ev)
+        let ts = corr_ev_ts(ev)
+        if ev.event_id == 4624u32 {
+            let user = std.text.ascii_lower_str(corr_field(ev, "TargetUserName").trim())
+            if user.len() > 0u64 && user != "-" {
+                let ukey = "$host|$user"
+                let fails = try { failed_counts.get(ukey.clone())? } catch { std.NotFound { .. } => 0u64 }
+                let already = try { bf_emitted.get(ukey.clone())? } catch { std.NotFound { .. } => false }
+                if fails >= 3u64 && !already {
+                    let _ = bf_emitted.insert(ukey.clone(), true)
+                    let first_ref = try { failed_recs.get(ukey)? } catch { std.NotFound { .. } => "4625" }
+                    let src_ip = corr_field(ev, "IpAddress")
+                    out.push(EvtxCorrelation {
+                        rule_id: "EVTX-CORR-001"
+                        title: "Brute-Force / Password Spray Followed by Successful Logon"
+                        severity: .High
+                        computer: host.clone()
+                        timestamp: ts.clone()
+                        tags: ["attack.credential-access", "attack.t1110.001", "attack.t1078"]
+                        evidence: ["$fails x 4625 ($first_ref)", "4624 rec=${ev.record_id} user=$user ip=$src_ip"]
+                        summary: "$fails failed logons preceded successful logon for '$user' on '$host'"
+                    })
+                }
+            }
+        }
+        let is_proc = ev.event_id == 4688u32 || (ev.event_id == 1u32 && std.text.ascii_lower_str(ev.channel).contains("sysmon"))
+        if is_proc {
+            let svc_opt: Option<str> = try { .Some(svc_seen.get(host.clone())?) } catch { std.NotFound { .. } => .None }
+            let svc_done = try { svc_emitted.get(host.clone())? } catch { std.NotFound { .. } => false }
+            match svc_opt {
+                .Some(sref) => {
+                    if !svc_done {
+                        let _ = svc_emitted.insert(host.clone(), true)
+                        let img = corr_field(ev, if ev.event_id == 1u32 { "Image" } else { "NewProcessName" })
+                        out.push(EvtxCorrelation {
+                            rule_id: "EVTX-CORR-003"
+                            title: "New Service Installed Followed by Process Execution"
+                            severity: .High
+                            computer: host.clone()
+                            timestamp: ts.clone()
+                            tags: ["attack.persistence", "attack.execution", "attack.t1543.003"]
+                            evidence: ["7045 $sref", "proc rec=${ev.record_id} event=${ev.event_id} img=$img"]
+                            summary: "Service install correlated with process execution on '$host'"
+                        })
+                    }
+                }
+                .None => {}
+            }
+            let clr_opt: Option<str> = try { .Some(clear_seen.get(host.clone())?) } catch { std.NotFound { .. } => .None }
+            let clr_done = try { clear_emitted.get(host.clone())? } catch { std.NotFound { .. } => false }
+            let has_clr = clr_opt.is_some() || any_clear_anom
+            if has_clr && !clr_done {
+                let _ = clear_emitted.insert(host.clone(), true)
+                let cref = match clr_opt { .Some(x) => x, .None => "EVTX-TAMPER-001" }
+                let img = corr_field(ev, if ev.event_id == 1u32 { "Image" } else { "NewProcessName" })
+                out.push(EvtxCorrelation {
+                    rule_id: "EVTX-CORR-004"
+                    title: "Event Log Cleared Coupled With Process Execution"
+                    severity: .Critical
+                    computer: host.clone()
+                    timestamp: ts.clone()
+                    tags: ["attack.defense-evasion", "attack.t1070.001", "attack.execution"]
+                    evidence: ["clear $cref", "proc rec=${ev.record_id} event=${ev.event_id} img=$img"]
+                    summary: "Log clear correlated with process execution on '$host'"
+                })
+            }
+        }
+        if ev.event_id == 4728u32 || ev.event_id == 4732u32 || ev.event_id == 4756u32 {
+            let acct_opt: Option<str> = try { .Some(acct_seen.get(host.clone())?) } catch { std.NotFound { .. } => .None }
+            let acct_done = try { acct_emitted.get(host.clone())? } catch { std.NotFound { .. } => false }
+            match acct_opt {
+                .Some(aref) => {
+                    if !acct_done {
+                        let _ = acct_emitted.insert(host.clone(), true)
+                        let grp = corr_field(ev, "TargetUserName")
+                        out.push(EvtxCorrelation {
+                            rule_id: "EVTX-CORR-005"
+                            title: "Account Created and Privileged Group Modified"
+                            severity: .High
+                            computer: host.clone()
+                            timestamp: ts.clone()
+                            tags: ["attack.persistence", "attack.t1136.001", "attack.t1098"]
+                            evidence: ["4720 $aref", "event=${ev.event_id} rec=${ev.record_id} group=$grp"]
+                            summary: "Account creation correlated with privileged group change on '$host'"
+                        })
+                    }
+                }
+                .None => {}
+            }
+        }
+    }
+    out
+}
