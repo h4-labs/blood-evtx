@@ -1,0 +1,450 @@
+// Pure-Blood EVTX binary container parser, chunk integrity verifier, and slack/torn-chunk carver.
+//
+// EVTX layout:
+//   File header: 4096 bytes ("ElfFile\0", CRC32 at offset 124 covering bytes 0..120)
+//   Chunks:      65536 bytes each ("ElfChnk\0", header CRC32 at 124 covering [0..120]+[128..512],
+//                events CRC32 at 52 covering [512..free_space_offset])
+//   Records:     magic 0x00002A2A ("**\0\0"), size(u32), record_id(u64), written_ft(u64),
+//                BinXML payload, trailing copy of size(u32)
+
+pub const EVTX_FILE_HEADER_SIZE: u64 = 4096u64
+pub const EVTX_CHUNK_SIZE: u64 = 65536u64
+pub const EVTX_CHUNK_HEADER_SIZE: u64 = 512u64
+pub const EVTX_RECORD_MIN_SIZE: u64 = 28u64
+
+// Pure-Blood deterministic SipKey derivation from CRC32 windows (no .Random cap, no wrapping overflow).
+pub fn derive_evtx_sip_key(data: [u8]) -> std.crypto.SipKey {
+    let n = data.len()
+    let c0 = crc32_range(data, 0u64, if n > 1024u64 { 1024u64 } else { n })
+    let c1 = crc32_range(data, if n > 1024u64 { 1024u64 } else { 0u64 }, if n > 4096u64 { 4096u64 } else { n })
+    let c2 = crc32_range(data, 0u64, if n > 256u64 { 256u64 } else { n }) ^ n.to_u32()
+    let c3 = (c0 ^ 0xA5A55A5Au32) ^ ((c1 << 13u32) | (c1 >> 19u32))
+    let s0 = c0.to_u64() | (c1.to_u64() << 32u64)
+    let s1 = c2.to_u64() | (c3.to_u64() << 32u64)
+    let k: [u8; 16] = [
+        (s0 & 0xFFu64).to_u8(), ((s0 >> 8u64) & 0xFFu64).to_u8(),
+        ((s0 >> 16u64) & 0xFFu64).to_u8(), ((s0 >> 24u64) & 0xFFu64).to_u8(),
+        ((s0 >> 32u64) & 0xFFu64).to_u8(), ((s0 >> 40u64) & 0xFFu64).to_u8(),
+        ((s0 >> 48u64) & 0xFFu64).to_u8(), ((s0 >> 56u64) & 0xFFu64).to_u8(),
+        (s1 & 0xFFu64).to_u8(), ((s1 >> 8u64) & 0xFFu64).to_u8(),
+        ((s1 >> 16u64) & 0xFFu64).to_u8(), ((s1 >> 24u64) & 0xFFu64).to_u8(),
+        ((s1 >> 32u64) & 0xFFu64).to_u8(), ((s1 >> 40u64) & 0xFFu64).to_u8(),
+        ((s1 >> 48u64) & 0xFFu64).to_u8(), ((s1 >> 56u64) & 0xFFu64).to_u8(),
+    ]
+    std.crypto.SipKey.from_bytes(k)
+}
+
+fn record_fingerprint(chunk: [u8], start: u64, size: u64, crc_tbl: [u32]) -> str {
+    let c = crc32_update_with_table(crc_tbl, crc32_init(), chunk, start, start + size)
+    let fin = crc32_finish(c)
+    "${size}:${hex_u32(fin)}"
+}
+
+fn is_record_magic(data: [u8], off: u64) -> bool {
+    if off > data.len() || 4u64 > data.len() - off {
+        return false
+    }
+    data[off] == 0x2Au8 && data[off + 1u64] == 0x2Au8 && data[off + 2u64] == 0x00u8 && data[off + 3u64] == 0x00u8
+}
+
+pub fn parse_file_header(data: [u8], crc_tbl: [u32]) -> EvtxFileHeader {
+    let magic_lit: [u8; 8] = [69u8, 108u8, 102u8, 70u8, 105u8, 108u8, 101u8, 0u8] // "ElfFile\0"
+    let valid_magic = data.len() >= 128u64 && bytes_eq_ascii(data, 0u64, magic_lit)
+    if !valid_magic {
+        return EvtxFileHeader {
+            valid_magic: false
+            first_chunk_number: 0u64
+            last_chunk_number: 0u64
+            next_record_id: 0u64
+            header_size: 0u32
+            minor_version: 0u16
+            major_version: 0u16
+            header_block_size: 0u16
+            chunk_count: 0u16
+            flags: 0u32
+            is_dirty: false
+            is_full: false
+            stored_checksum: 0u32
+            computed_checksum: 0u32
+            checksum_ok: false
+            file_size: data.len()
+            trailing_bytes: 0u64
+        }
+    }
+    let stored = read_u32_le(data, 124u64) ?? 0u32
+    let computed = crc32_finish(crc32_update_with_table(crc_tbl, crc32_init(), data, 0u64, 120u64))
+    let flags = read_u32_le(data, 120u64) ?? 0u32
+    let body_len = if data.len() > EVTX_FILE_HEADER_SIZE { data.len() - EVTX_FILE_HEADER_SIZE } else { 0u64 }
+    let trailing = body_len % EVTX_CHUNK_SIZE
+    EvtxFileHeader {
+        valid_magic: true
+        first_chunk_number: read_u64_le(data, 8u64) ?? 0u64
+        last_chunk_number: read_u64_le(data, 16u64) ?? 0u64
+        next_record_id: read_u64_le(data, 24u64) ?? 0u64
+        header_size: read_u32_le(data, 32u64) ?? 0u32
+        minor_version: read_u16_le(data, 36u64) ?? 0u16
+        major_version: read_u16_le(data, 38u64) ?? 0u16
+        header_block_size: read_u16_le(data, 40u64) ?? 0u16
+        chunk_count: read_u16_le(data, 42u64) ?? 0u16
+        flags: flags
+        is_dirty: (flags & 1u32) != 0u32
+        is_full: (flags & 2u32) != 0u32
+        stored_checksum: stored
+        computed_checksum: computed
+        checksum_ok: stored == computed
+        file_size: data.len()
+        trailing_bytes: trailing
+    }
+}
+
+fn validate_record_at(chunk: [u8], pos: u64, region_end: u64) -> Option<(u64, u64, u64)> {
+    if !is_record_magic(chunk, pos) {
+        return .None
+    }
+    if pos > region_end || EVTX_RECORD_MIN_SIZE > region_end - pos {
+        return .None
+    }
+    let rec_size = (read_u32_le(chunk, pos + 4u64) ?? return .None).to_u64()
+    if rec_size < EVTX_RECORD_MIN_SIZE || rec_size > region_end - pos {
+        return .None
+    }
+    let trail_size = (read_u32_le(chunk, pos + rec_size - 4u64) ?? return .None).to_u64()
+    if trail_size != rec_size {
+        return .None
+    }
+    let rec_id = read_u64_le(chunk, pos + 8u64) ?? return .None
+    let written_ft = read_u64_le(chunk, pos + 16u64) ?? return .None
+    .Some((rec_size, rec_id, written_ft))
+}
+
+fn parse_single_chunk(
+    chunk: [u8],
+    chunk_index: u64,
+    file_offset: u64,
+    crc_tbl: [u32],
+    opts: AnalyzeOptions,
+    mut events: Vec<EvtxEvent>,
+    mut anomalies: Vec<Anomaly>,
+    mut stats: ParseStats,
+) -> ChunkHeaderInfo {
+    let chunk_magic: [u8; 8] = [69u8, 108u8, 102u8, 67u8, 104u8, 110u8, 107u8, 0u8] // "ElfChnk\0"
+    let valid_magic = chunk.len() >= EVTX_CHUNK_HEADER_SIZE && bytes_eq_ascii(chunk, 0u64, chunk_magic)
+    let is_truncated = chunk.len() < EVTX_CHUNK_SIZE
+    let hdr_size = read_u32_le(chunk, 40u64) ?? 0u32
+    let last_rec_off = read_u32_le(chunk, 44u64) ?? 0u32
+    let free_off = read_u32_le(chunk, 48u64) ?? 0u32
+    let stored_ev_crc = read_u32_le(chunk, 52u64) ?? 0u32
+    let stored_hdr_crc = read_u32_le(chunk, 124u64) ?? 0u32
+
+    let computed_hdr_crc = if valid_magic && !is_truncated {
+        evtx_chunk_header_crc32(crc_tbl, chunk)
+    } else {
+        0u32
+    }
+    let free_u64 = free_off.to_u64()
+    let computed_ev_crc = if valid_magic && !is_truncated && free_u64 >= EVTX_CHUNK_HEADER_SIZE && free_u64 <= chunk.len() {
+        evtx_chunk_events_crc32(crc_tbl, chunk, free_u64)
+    } else {
+        0u32
+    }
+    let hdr_crc_ok = is_truncated || (valid_magic && stored_hdr_crc == computed_hdr_crc)
+    let ev_crc_ok = is_truncated || (valid_magic && stored_ev_crc == computed_ev_crc)
+
+    let info = ChunkHeaderInfo {
+        chunk_index: chunk_index
+        file_offset: file_offset
+        valid_magic: valid_magic
+        is_truncated: is_truncated
+        first_event_record_number: read_u64_le(chunk, 8u64) ?? 0u64
+        last_event_record_number: read_u64_le(chunk, 16u64) ?? 0u64
+        first_event_record_id: read_u64_le(chunk, 24u64) ?? 0u64
+        last_event_record_id: read_u64_le(chunk, 32u64) ?? 0u64
+        header_size: hdr_size
+        last_event_record_data_offset: last_rec_off
+        free_space_offset: free_off
+        stored_events_checksum: stored_ev_crc
+        computed_events_checksum: computed_ev_crc
+        events_checksum_ok: ev_crc_ok
+        stored_header_checksum: stored_hdr_crc
+        computed_header_checksum: computed_hdr_crc
+        header_checksum_ok: hdr_crc_ok
+        allocated_records: 0u64
+        slack_records: 0u64
+        recovered_records: 0u64
+        parse_errors: 0u64
+    }
+
+    if !valid_magic {
+        stats.bad_crc_chunks += 1u64
+        return info
+    }
+    if is_truncated {
+        stats.truncated_chunks += 1u64
+    } else {
+        stats.valid_chunks += 1u64
+        if !hdr_crc_ok || !ev_crc_ok {
+            stats.bad_crc_chunks += 1u64
+        }
+    }
+
+    // Track allocated record fingerprints to prevent slack carving from duplicating them.
+    let sip_key = derive_evtx_sip_key(chunk)
+    let seen_alloc: std.SecureMap<str, bool> = std.SecureMap.with_key(sip_key)
+
+    // Determine allocated region boundary safely.
+    let alloc_end = if is_truncated {
+        chunk.len()
+    } else if free_u64 >= EVTX_CHUNK_HEADER_SIZE && free_u64 <= chunk.len() {
+        free_u64
+    } else {
+        chunk.len()
+    }
+
+    // Pass 1: Walk allocated records sequentially (strictly monotonic forward progress).
+    let pos = EVTX_CHUNK_HEADER_SIZE
+    let last_rec_u64 = last_rec_off.to_u64()
+    loop {
+        if pos + EVTX_RECORD_MIN_SIZE > alloc_end {
+            break
+        }
+        if !is_record_magic(chunk, pos) {
+            // Damaged record signature: scan forward 4 bytes to preserve later intact records.
+            if pos <= chunk.len() && is_record_magic(chunk, pos) {
+                pos += 4u64
+            } else {
+                pos += 4u64
+            }
+            continue
+        }
+        match validate_record_at(chunk, pos, alloc_end) {
+            .Some((rec_size, rec_id, written_ft)) => {
+                let fp = record_fingerprint(chunk, pos, rec_size, crc_tbl)
+                seen_alloc.insert(fp, true)
+                let budget = new_decode_budget()
+                let prov: RecordProvenance = if is_truncated { .Recovered } else { .Allocated }
+                match decode_record_binxml(
+                    chunk,
+                    pos + 24u64,
+                    pos + rec_size - 4u64,
+                    chunk_index,
+                    file_offset + pos,
+                    rec_id,
+                    written_ft,
+                    prov,
+                    opts.include_xml,
+                    mut budget,
+                ) {
+                    .Ok(ev) => {
+                        if events.len() < opts.max_events {
+                            events.push(ev)
+                        } else {
+                            stats.events_truncated = true
+                        }
+                        if prov == .Recovered {
+                            info.recovered_records += 1u64
+                            stats.recovered_records += 1u64
+                        } else {
+                            info.allocated_records += 1u64
+                            stats.allocated_records += 1u64
+                        }
+                    }
+                    .Err(reason) => {
+                        info.parse_errors += 1u64
+                        stats.record_errors += 1u64
+                        if budget.template_budget_blocks > 0u64 || budget.binxml_depth_blocks > 0u64 || budget.cycle_stops > 0u64 {
+                            stats.template_budget_blocks += budget.template_budget_blocks
+                            stats.binxml_depth_blocks += budget.binxml_depth_blocks
+                            stats.cycle_stops += budget.cycle_stops
+                            anomalies.push(Anomaly {
+                                rule_id: "EVTX-TAMPER-007"
+                                severity: .High
+                                chunk_index: chunk_index
+                                record_id: rec_id
+                                file_offset: file_offset + pos
+                                message: "Blocked hostile BinXML structure: $reason"
+                                evidence: "size=$rec_size"
+                            })
+                        }
+                    }
+                }
+                let prev_pos = pos
+                pos += rec_size
+                // Stop after last allocated record offset when valid and consistent.
+                if !is_truncated && last_rec_u64 >= EVTX_CHUNK_HEADER_SIZE && prev_pos == last_rec_u64 {
+                    break
+                }
+            }
+            .None => {
+                // Corrupt framing: record anomaly (capped) and advance monotonically by 4 bytes.
+                info.parse_errors += 1u64
+                stats.record_errors += 1u64
+                if stats.record_errors <= 50u64 {
+                    anomalies.push(Anomaly {
+                        rule_id: "EVTX-TAMPER-008"
+                        severity: .Low
+                        chunk_index: chunk_index
+                        record_id: 0u64
+                        file_offset: file_offset + pos
+                        message: "Corrupted EVTX record framing skipped to preserve later records"
+                        evidence: "offset=$pos alloc_end=$alloc_end"
+                    })
+                }
+                pos += 4u64
+            }
+        }
+    }
+
+    // Pass 2: Carve deleted/residual records from chunk slack [alloc_end..chunk.len()).
+    if opts.carve_slack && !is_truncated && alloc_end < chunk.len() {
+        let seen_slack: std.SecureMap<str, bool> = std.SecureMap.with_key(sip_key)
+        let sp = alloc_end
+        loop {
+            if sp + EVTX_RECORD_MIN_SIZE > chunk.len() {
+                break
+            }
+            if !is_record_magic(chunk, sp) {
+                sp += 4u64
+                continue
+            }
+            match validate_record_at(chunk, sp, chunk.len()) {
+                .Some((rec_size, rec_id, written_ft)) => {
+                    let fp = record_fingerprint(chunk, sp, rec_size, crc_tbl)
+                    if seen_alloc.contains(fp) || seen_slack.contains(fp) {
+                        sp += rec_size
+                        continue
+                    }
+                    let budget = new_decode_budget()
+                    match decode_record_binxml(
+                        chunk,
+                        sp + 24u64,
+                        sp + rec_size - 4u64,
+                        chunk_index,
+                        file_offset + sp,
+                        rec_id,
+                        written_ft,
+                        .Slack,
+                        opts.include_xml,
+                        mut budget,
+                    ) {
+                        .Ok(ev) => {
+                            // Require readable EventID and Channel to suppress false-positive slack artifacts.
+                            if ev.event_id > 0u32 && ev.channel.len() > 0u64 {
+                                seen_slack.insert(fp, true)
+                                if events.len() < opts.max_events {
+                                    events.push(ev)
+                                } else {
+                                    stats.events_truncated = true
+                                }
+                                info.slack_records += 1u64
+                                stats.slack_records += 1u64
+                            }
+                        }
+                        .Err(_) => {}
+                    }
+                    sp += 4u64
+                }
+                .None => {
+                    sp += 4u64
+                }
+            }
+        }
+    }
+
+    info
+}
+
+pub fn parse_evtx_bytes(data: [u8], source_name: str, opts: AnalyzeOptions) -> ScanReport {
+    let crc_tbl = crc32_table()
+    let hdr = parse_file_header(data, crc_tbl.view_of())
+    let chunks: Vec<ChunkHeaderInfo> = []
+    let events: Vec<EvtxEvent> = []
+    let anomalies: Vec<Anomaly> = []
+    let sigma_hits: Vec<SigmaHit> = []
+    let warnings: Vec<str> = []
+    let stats = ParseStats {
+        total_chunks: 0u64
+        valid_chunks: 0u64
+        truncated_chunks: 0u64
+        bad_crc_chunks: 0u64
+        allocated_records: 0u64
+        slack_records: 0u64
+        recovered_records: 0u64
+        record_errors: 0u64
+        template_budget_blocks: 0u64
+        binxml_depth_blocks: 0u64
+        cycle_stops: 0u64
+        record_id_gaps: 0u64
+        timestomp_anomalies: 0u64
+        log_clear_events: 0u64
+        events_truncated: false
+    }
+
+    if !hdr.valid_magic {
+        warnings.push("Input does not start with ElfFile\\0 magic header")
+        return ScanReport {
+            source_name: source_name.clone()
+            file_header: hdr
+            chunks: chunks
+            events: events
+            anomalies: anomalies
+            sigma_hits: sigma_hits
+            stats: stats
+            rules_loaded: 0u64
+            warnings: warnings
+        }
+    }
+
+    if data.len() > EVTX_FILE_HEADER_SIZE {
+        let off = EVTX_FILE_HEADER_SIZE
+        let idx: u64 = 0u64
+        loop {
+            if off >= data.len() {
+                break
+            }
+            let rem = data.len() - off
+            let clen = if rem >= EVTX_CHUNK_SIZE { EVTX_CHUNK_SIZE } else { rem }
+            // Skip trailing zero-filled padding past last valid chunk
+            let chunk_slice = data[off..(off + clen)]
+            let chunk_magic: [u8; 8] = [69u8, 108u8, 102u8, 67u8, 104u8, 110u8, 107u8, 0u8]
+            let all_zero = if !bytes_eq_ascii(chunk_slice, 0u64, chunk_magic) {
+                let az = true
+                let probe = if clen > 512u64 { 512u64 } else { clen }
+                for k in 0u64..probe {
+                    if chunk_slice[k] != 0u8 { az = false; break }
+                }
+                az
+            } else {
+                false
+            }
+            if all_zero {
+                break
+            }
+            stats.total_chunks += 1u64
+            let cinfo = parse_single_chunk(
+                chunk_slice,
+                idx,
+                off,
+                crc_tbl.view_of(),
+                opts,
+                mut events,
+                mut anomalies,
+                mut stats,
+            )
+            chunks.push(cinfo)
+            off += clen
+            idx += 1u64
+        }
+    }
+
+    ScanReport {
+        source_name: source_name.clone()
+        file_header: hdr
+        chunks: chunks
+        events: events
+        anomalies: anomalies
+        sigma_hits: sigma_hits
+        stats: stats
+        rules_loaded: 0u64
+        warnings: warnings
+    }
+}

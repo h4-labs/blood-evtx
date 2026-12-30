@@ -1,0 +1,272 @@
+// Pure data model for blood-evtx (zero dependencies, zero capabilities).
+
+@derive(Copy, Eq, Show)
+pub enum Severity {
+    Informational
+    Low
+    Medium
+    High
+    Critical
+}
+
+pub fn severity_str(s: Severity) -> str {
+    match s {
+        .Informational => "informational"
+        .Low => "low"
+        .Medium => "medium"
+        .High => "high"
+        .Critical => "critical"
+    }
+}
+
+pub fn severity_rank(s: Severity) -> u8 {
+    match s {
+        .Informational => 0u8
+        .Low => 1u8
+        .Medium => 2u8
+        .High => 3u8
+        .Critical => 4u8
+    }
+}
+
+pub fn parse_severity(s: str) -> Severity {
+    let low = std.text.ascii_lower_str(s.trim())
+    match low {
+        "critical" => .Critical
+        "high" => .High
+        "medium" => .Medium
+        "low" => .Low
+        _ => .Informational
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum RecordProvenance {
+    Allocated
+    Slack
+    Recovered
+}
+
+pub fn provenance_str(p: RecordProvenance) -> str {
+    match p {
+        .Allocated => "allocated"
+        .Slack => "slack"
+        .Recovered => "recovered"
+    }
+}
+
+@derive(Eq, Show)
+pub struct EvtxFileHeader {
+    pub valid_magic: bool
+    pub first_chunk_number: u64
+    pub last_chunk_number: u64
+    pub next_record_id: u64
+    pub header_size: u32
+    pub minor_version: u16
+    pub major_version: u16
+    pub header_block_size: u16
+    pub chunk_count: u16
+    pub flags: u32
+    pub is_dirty: bool
+    pub is_full: bool
+    pub stored_checksum: u32
+    pub computed_checksum: u32
+    pub checksum_ok: bool
+    pub file_size: u64
+    pub trailing_bytes: u64
+}
+
+@derive(Eq, Show)
+pub struct ChunkHeaderInfo {
+    pub chunk_index: u64
+    pub file_offset: u64
+    pub valid_magic: bool
+    pub is_truncated: bool
+    pub first_event_record_number: u64
+    pub last_event_record_number: u64
+    pub first_event_record_id: u64
+    pub last_event_record_id: u64
+    pub header_size: u32
+    pub last_event_record_data_offset: u32
+    pub free_space_offset: u32
+    pub stored_events_checksum: u32
+    pub computed_events_checksum: u32
+    pub events_checksum_ok: bool
+    pub stored_header_checksum: u32
+    pub computed_header_checksum: u32
+    pub header_checksum_ok: bool
+    pub allocated_records: u64
+    pub slack_records: u64
+    pub recovered_records: u64
+    pub parse_errors: u64
+}
+
+@derive(Eq, Show)
+pub struct KeyValue {
+    pub key: str
+    pub value: str
+}
+
+@derive(Eq, Show)
+pub struct EvtxEvent {
+    pub chunk_index: u64
+    pub file_offset: u64
+    pub record_id: u64
+    pub written_filetime: u64
+    pub written_time: str
+    pub provenance: RecordProvenance
+    pub event_id: u32
+    pub event_id_qualifiers: str
+    pub level: str
+    pub channel: str
+    pub provider: str
+    pub computer: str
+    pub time_created: str
+    pub time_created_filetime: u64
+    pub process_id: str
+    pub thread_id: str
+    pub keywords: str
+    pub task: str
+    pub opcode: str
+    pub security_user_id: str
+    pub event_data: Vec<KeyValue>
+    pub user_data: Vec<KeyValue>
+    pub xml: str
+}
+
+@derive(Eq, Show)
+pub struct Anomaly {
+    pub rule_id: str
+    pub severity: Severity
+    pub chunk_index: u64
+    pub record_id: u64
+    pub file_offset: u64
+    pub message: str
+    pub evidence: str
+}
+
+@derive(Eq, Show)
+pub struct RuleDoc {
+    pub rule_id: str
+    pub title: str
+    pub severity: Severity
+    pub category: str
+    pub mitre_tags: Vec<str>
+    pub description: str
+    pub remediation: str
+}
+
+@derive(Copy, Eq, Show)
+pub enum MatchOp {
+    Equals
+    Contains
+    StartsWith
+    EndsWith
+    Base64Offset
+    Cidr
+    Exists
+    NumGt
+    NumGte
+    NumLt
+    NumLte
+}
+
+@derive(Eq, Show)
+pub struct FieldMatcher {
+    pub field: str
+    pub op: MatchOp
+    pub match_all: bool
+    pub case_sensitive: bool
+    pub values: Vec<str>
+}
+
+@derive(Eq, Show)
+pub struct Selection {
+    pub name: str
+    pub matchers: Vec<FieldMatcher>
+    pub is_list_or: bool
+    pub alt_groups: Vec<Vec<FieldMatcher>>
+}
+
+@derive(Eq, Show)
+pub struct SigmaRule {
+    pub id: str
+    pub title: str
+    pub level: Severity
+    pub status: str
+    pub description: str
+    pub author: str
+    pub tags: Vec<str>
+    pub logsource_product: str
+    pub logsource_service: str
+    pub logsource_category: str
+    pub selections: Vec<Selection>
+    pub condition: str
+}
+
+@derive(Eq, Show)
+pub struct SigmaHit {
+    pub rule_id: str
+    pub title: str
+    pub level: Severity
+    pub tags: Vec<str>
+    pub chunk_index: u64
+    pub record_id: u64
+    pub event_id: u32
+    pub channel: str
+    pub computer: str
+    pub timestamp: str
+    pub provenance: RecordProvenance
+    pub matched_summary: str
+}
+
+@derive(Copy)
+pub struct AnalyzeOptions {
+    pub carve_slack: bool
+    pub include_xml: bool
+    pub run_sigma: bool
+    pub max_events: u64
+    pub timestomp_skew_secs: u64
+}
+
+pub fn default_options() -> AnalyzeOptions {
+    AnalyzeOptions {
+        carve_slack: true
+        include_xml: false
+        run_sigma: true
+        max_events: 50000u64
+        timestomp_skew_secs: 60u64
+    }
+}
+
+@derive(Eq, Show)
+pub struct ParseStats {
+    pub total_chunks: u64
+    pub valid_chunks: u64
+    pub truncated_chunks: u64
+    pub bad_crc_chunks: u64
+    pub allocated_records: u64
+    pub slack_records: u64
+    pub recovered_records: u64
+    pub record_errors: u64
+    pub template_budget_blocks: u64
+    pub binxml_depth_blocks: u64
+    pub cycle_stops: u64
+    pub record_id_gaps: u64
+    pub timestomp_anomalies: u64
+    pub log_clear_events: u64
+    pub events_truncated: bool
+}
+
+@derive(Eq, Show)
+pub struct ScanReport {
+    pub source_name: str
+    pub file_header: EvtxFileHeader
+    pub chunks: Vec<ChunkHeaderInfo>
+    pub events: Vec<EvtxEvent>
+    pub anomalies: Vec<Anomaly>
+    pub sigma_hits: Vec<SigmaHit>
+    pub stats: ParseStats
+    pub rules_loaded: u64
+    pub warnings: Vec<str>
+}

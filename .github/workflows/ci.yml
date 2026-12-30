@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install Blood 0.0.27
+        run: |
+          mkdir -p "$HOME/.blood/bin"
+          curl -fsSL https://github.com/anomalyco/blood/releases/download/v0.0.27/blood-0.0.27-x86_64-linux.tar.gz -o /tmp/blood.tar.gz
+          tar -xzf /tmp/blood.tar.gz -C "$HOME/.blood/bin"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          "$HOME/.blood/bin/blood" --version
+
+      - name: Check, lint, test, seeded properties, and fuzz
+        run: |
+          blood check --all-errors
+          blood lint
+          blood test
+          blood test --seeds 50
+          blood test --fuzz 2s
+
+      - name: Negative-control capability leak tests
+        run: bash tests/run_leak_controls.sh
+
+      - name: Build native release CLI and reproducible 0-import WASM32
+        run: |
+          blood build main --release -o blood-evtx
+          ./blood-evtx version
+          ./blood-evtx verify-models
+          ./blood-evtx rules | wc -l
+          (cd wasm && blood build --target wasm32-unknown-unknown --emit cdylib -o ../web/blood-evtx.wasm)
+          cp web/blood-evtx.wasm /tmp/w1.wasm
+          (cd wasm && blood build --target wasm32-unknown-unknown --emit cdylib -o ../web/blood-evtx.wasm)
+          cmp /tmp/w1.wasm web/blood-evtx.wasm
+          sha256sum web/blood-evtx.wasm
+
+      - name: Setup Node.js for WASM32 runtime test
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+
+      - name: Live Node.js WASM32 zero-import runtime check
+        run: node scripts/test_wasm_node.mjs web/blood-evtx.wasm

@@ -1,0 +1,95 @@
+# blood-evtx
+
+Zero-authority Windows EVTX parser, chunk-slack carver, anti-forensic tamper detector, and MITRE-tagged Sigma v2 engine written in pure **Blood `0.0.27`** (`5,264` LOC, `deps: []`, `caps: []` core).
+
+## Why this architecture is unique
+
+- **Compiler-proven zero-authority parser (`core/`):** declares `deps: []`, `caps: []`, and `test_caps: []`. Untrusted, corrupted, or attacker-crafted `.evtx` evidence literally cannot touch the filesystem, network, process table, environment, clock, random source, or native FFI.
+- **Minimal-authority CLI & MCP server (`cli/`):** declares `caps: [.Fs, .Stdio, .Env]` (`.Env` solely for `std.os.args()`). Verified by 9 compile-time negative-control packages (`tests/run_leak_controls.sh`).
+- **Exhaustive state-machine verification + mutant-kill proofs (`verify-models`):**
+  - `chunk_walker`: `570` adversarial `(offset, record_size)` transitions verified strictly monotonic (`mutant_caught=true`).
+  - `cache_cycles`: all `625` directed 4-node pointer graphs (`2,500` start states) verified terminating (`mutant_caught=true`).
+  - `expansion_budget`: shallow DAG (Billion Laughs / CWE-776), wide-template, and depth-33 cases strictly bounded (`mutant_caught=true`).
+- **Freestanding zero-import WebAssembly workbench (`wasm/`):** compiles bit-for-bit reproducibly to `blood-evtx.wasm` (**0 host imports**, `383,983 B` raw / `124,806 B` gzip `-9`), powering the 6-tab offline drag-and-drop workbench at [h4-labs.github.io/blood-evtx](https://h4-labs.github.io/blood-evtx/) (`web/index.html`, strict CSP, zero bytes leave the browser).
+- **Forensic & defensive hardening:**
+  - Pure-Blood IEEE 802.3 CRC32 verification for `ElfFile\0` headers and every `ElfChnk\0` header + events region.
+  - Chunk-slack carving past `free_space_offset` with keyed `std.SecureMap` (SipHash-1-3) deduplication, stale-template GUID prefix validation, and readable `EventID`/`Channel` gating (`provenance: "allocated" | "slack" | "recovered"`).
+  - Exact 100-ns Windows `FILETIME` ISO-8601 UTC formatting, braced uppercase GUIDs, multi-subauthority SIDs (`S-1-...`), surrogate-safe UTF-16LE, and Windows-1252 decoding.
+  - Per-record `ExpansionBudget` (`MAX_TEMPLATE_EXPANSIONS = 4096`, `MAX_EXPANDED_TOKENS = 65536`), `MAX_BINXML_DEPTH = 32`, and cyclic template-reference guards (`EVTX-TAMPER-007`).
+  - CWE-1236 spreadsheet formula neutralization in CSV exports.
+
+> **Note:** Blood `0.0.27` is pre-alpha and `blood-evtx` is pre-1.0 (`v0.x`). Always preserve original forensic images and verify acquisition hashes independently.
+
+## Verified metrics (`v0.1.0`)
+
+| Metric | Value |
+| --- | --- |
+| Codebase size | `5,264` LOC pure Blood (`core/`, `cli/`, `wasm/`) |
+| Release binary (`blood-evtx`) | `587,904 B` (`574 KiB`), `libc.so.6` only, `PIE=true`, `NX=true`, `ASLR=true`, `RWX=false`, `min_glibc=2.34` |
+| WebAssembly (`blood-evtx.wasm`) | `383,983 B` raw / `124,806 B` gzip `-9`, **0 host imports**, reproducible SHA-256 `a4fa3381cfceef3b604ba6a0414e7cd0e4e22fc5e1a7ff450e40c0f321b53ac7` |
+| Compiler checks (`blood check`, `blood lint`) | `ok: check`, **`0` lint findings** (`0` errors, `0` warnings, `0` advice) |
+| Unit, formal model, and property tests | `14/14` pass (`blood test`) + `3/3` × `50` seeds (`150` cases) |
+| Coverage-guided fuzzing (`blood test --fuzz 3s`) | `70,382` cases (`0` crashes, `0` hangs) |
+| Compile-time capability leak controls | `9/9` rejected with `service_wiring` |
+| MCP stdio test suite | `13/13` checks pass (**7** read-only tools, JSON-RPC errors `-32600/-32601/-32602/-32700`) |
+| Node.js `wasm32` runtime test | `4/4` pass (`0` imports, 8 tamper + 18 Sigma rules, real `1.12 MB` EVTX with `869` alloc + `19` slack) |
+| Self-audit via `h4-labs/blood-sbom` | `blood_evtx_core`: `none/none`, `blood_evtx_wasm`: `none/none`, `blood_evtx`: `Env,Fs,Stdio` (`0` over-privileged) |
+
+## Real attack EVTX corpus results (`EVTX-ATTACK-SAMPLES` subset)
+
+Measured end-to-end with `./blood-evtx info <FILE> --format json` (process startup included):
+
+| Sample | Size (B) | Valid Chunks | Alloc | Slack Carved | Errors | Sigma Hits | Anomalies | Time |
+| --- | ---: | :---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `CA_DCSync_4662.evtx` | `69632` | `1/1` | `3` | `0` | `0` | `3` | `0` | `1.8 ms` |
+| `CA_hashdump_4663_4656_lsass_access.evtx` | `69632` | `1/1` | `2` | `0` | `0` | `2` | `0` | `1.6 ms` |
+| `DE_104_system_log_cleared.evtx` | `69632` | `1/1` | `1` | `0` | `0` | `1` | `1` | `1.4 ms` |
+| `DE_1102_security_log_cleared.evtx` | `1118208` | `2/2` | `112` | `0` | `0` | `1` | `1` | `3.2 ms` |
+| `DE_BYOV_Zam64_CA_Memdump_sysmon_7_10.evtx` | `69632` | `1/1` | `6` | `0` | `0` | `4` | `0` | `1.4 ms` |
+| `DE_Powershell_CLM_Disabled_Sysmon_12.evtx` | `69632` | `1/1` | `1` | `0` | `0` | `1` | `0` | `1.2 ms` |
+| `LM_4624_mimikatz_sekurlsa_pth_source_machine.evtx` | `69632` | `1/1` | `6` | `0` | `0` | `2` | `1` | `1.2 ms` |
+| `LM_5145_Remote_FileCopy.evtx` | `1118208` | `10/10` | `869` | `19` | `0` | `888` | `19` | `13.5 ms` |
+| `Network_Service_Guest_added_to_admins_4732.evtx` | `69632` | `1/1` | `2` | `0` | `0` | `2` | `1` | `1.3 ms` |
+| `exec_persist_rundll32_mshta_scheduledtask_sysmon_1_3_11.evtx` | `69632` | `1/1` | `8` | `0` | `0` | `3` | `0` | `1.3 ms` |
+| `test1.evtx` (0-byte corrupt) | `0` | `0/0` | `0` | `0` | `0` | `0` | `1` | `1.0 ms` |
+
+Notable real catches: **19 deleted/unallocated `EventID 5145` records carved** from chunk slack in `LM_5145_Remote_FileCopy.evtx`, `EVTX-TAMPER-001` log-clearing alerts on `104`/`1102`, and a **74s header/event timestamp skew** (`EVTX-TAMPER-005`) in `Network_Service_Guest_added_to_admins_4732.evtx`.
+
+## Built-in rules & Sigma v2 engine
+
+- **8 anti-forensic / integrity rules (`EVTX-TAMPER-001..008`):** log clearing (`1102`/`104`), chunk CRC32 mismatch, file header/trailing corruption, `EventRecordID` gaps, header vs `TimeCreated` skew / backward jumps, slack-carved record recovery, blocked hostile BinXML (cycles, depth, CWE-776 DAG), and corrupt framing.
+- **18 MITRE-tagged Sigma v2 YAML rules** parsed and evaluated natively (plus custom `--rules FILE|DIR`): supports `|contains`, `|startswith`, `|endswith`, `|all`, `|cased`, `|base64offset` (all 3 byte-shift alignments), `|cidr` (IPv4), `|exists`, numeric comparisons (`|gt`/`|gte`/`|lt`/`|lte`), list/map selections, and boolean conditions (`and`/`or`/`not`/`(...)`/`1 of`/`all of`).
+
+## Quickstart
+
+```bash
+# Build native release CLI (Blood 0.0.27)
+blood build main --release -o blood-evtx
+
+# Inspect integrity, carve deleted slack records, detect Sigma v2 + anomalies
+./blood-evtx info Security.evtx --format summary
+./blood-evtx detect Security.evtx --format sarif
+./blood-evtx carve Security.evtx --format jsonl
+./blood-evtx anomalies Security.evtx --skew-secs 60 --format json
+./blood-evtx timeline Security.evtx --rules ./custom-sigma-rules/
+./blood-evtx parse Security.evtx --format csv   # CWE-1236 formula-safe
+
+# Run formal invariant verifiers & mutant-kill proofs
+./blood-evtx verify-models
+
+# Read-only stdio MCP server (7 tools) & rule docs
+./blood-evtx mcp
+./blood-evtx rules
+./blood-evtx explain EVTX-TAMPER-001
+
+# Build freestanding 0-import WebAssembly workbench
+(cd wasm && blood build --target wasm32-unknown-unknown --emit cdylib -o ../web/blood-evtx.wasm)
+```
+
+## MCP tools (read-only stdio JSON-RPC 2.0)
+
+`evtx_info`, `evtx_parse`, `evtx_carve_slack`, `evtx_detect_sigma`, `evtx_anomalies`, `evtx_timeline`, `evtx_explain_rule`.
+
+## License
+
+Apache-2.0 — see [LICENSE](LICENSE) and [SECURITY.md](SECURITY.md).

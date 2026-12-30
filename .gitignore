@@ -1,0 +1,7 @@
+/blood-evtx
+/web/blood-evtx.wasm
+/.blood/
+/target/
+*.evtx
+__pycache__/
+*.pyc

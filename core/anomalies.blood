@@ -1,0 +1,294 @@
+// Anti-forensics and integrity anomaly detectors for EVTX files (EVTX-TAMPER-001..008).
+
+pub fn builtin_rule_docs() -> Vec<RuleDoc> {
+    [
+        RuleDoc {
+            rule_id: "EVTX-TAMPER-001"
+            title: "Event Log Cleared"
+            severity: .Critical
+            category: "defense-evasion"
+            mitre_tags: ["attack.defense-evasion", "attack.t1070.001"]
+            description: "Security Event ID 1102 or System Event ID 104 records that an event log was explicitly cleared."
+            remediation: "Preserve full disk/EVTX slack copies immediately, identify SubjectUserName and ClientProcessID, and cross-correlate prior logon and process events."
+        },
+        RuleDoc {
+            rule_id: "EVTX-TAMPER-002"
+            title: "Chunk Checksum Mismatch"
+            severity: .High
+            category: "integrity"
+            mitre_tags: ["attack.defense-evasion", "attack.t1070.001"]
+            description: "A 64 KiB EVTX chunk failed IEEE CRC32 verification for its header or event records region."
+            remediation: "Treat the chunk as potentially tampered or torn from an ungraceful shutdown; compare against shadow copies, SIEM ingestion, and carved slack records."
+        },
+        RuleDoc {
+            rule_id: "EVTX-TAMPER-003"
+            title: "File Header Integrity or Trailing Data Issue"
+            severity: .Medium
+            category: "integrity"
+            mitre_tags: ["attack.defense-evasion", "attack.t1070.001"]
+            description: "EVTX file header magic or CRC32 check failed, the dirty flag is set, or trailing/truncated bytes exist past the declared chunks."
+            remediation: "Verify acquisition hash, inspect trailing bytes for appended/truncated chunks, and carve surviving records from incomplete chunks."
+        },
+        RuleDoc {
+            rule_id: "EVTX-TAMPER-004"
+            title: "EventRecordID Sequence Gap"
+            severity: .High
+            category: "tampering"
+            mitre_tags: ["attack.defense-evasion", "attack.t1070.001"]
+            description: "Consecutive EventRecordID values skip one or more identifiers inside the log."
+            remediation: "Inspect chunk slack immediately following the previous record for deleted records and verify whether selective record deletion occurred."
+        },
+        RuleDoc {
+            rule_id: "EVTX-TAMPER-005"
+            title: "Record Header vs SystemTime Timestamp Skew"
+            severity: .High
+            category: "timestomp"
+            mitre_tags: ["attack.defense-evasion", "attack.t1070.006"]
+            description: "The EventRecord header written FILETIME diverges from Event/System/TimeCreated/@SystemTime beyond the allowed skew threshold, or timestamps jump backward inside a chunk."
+            remediation: "Check for clock manipulation, offline EVTX patching, or delayed event-forwarding/replay artifacts."
+        },
+        RuleDoc {
+            rule_id: "EVTX-TAMPER-006"
+            title: "Carved Slack / Unallocated Event Recovered"
+            severity: .Medium
+            category: "recovery"
+            mitre_tags: ["attack.defense-evasion", "attack.t1070.001"]
+            description: "A structurally valid EVTX record with readable EventID and Channel was recovered past free_space_offset in chunk slack."
+            remediation: "Review recovered records for cleared or overwritten attacker activity (stale-template GUID guard was applied)."
+        },
+        RuleDoc {
+            rule_id: "EVTX-TAMPER-007"
+            title: "Hostile BinXML Structure Blocked"
+            severity: .High
+            category: "parser-defense"
+            mitre_tags: []
+            description: "A cyclic string/template pointer, excessive BinXmlType nesting (>32), or exponential template expansion (CWE-776) was halted safely."
+            remediation: "Isolate the suspect EVTX sample; examine the offending chunk offset in an offline hex viewer before ingestion into downstream parsers."
+        },
+        RuleDoc {
+            rule_id: "EVTX-TAMPER-008"
+            title: "Corrupted Record Framing"
+            severity: .Low
+            category: "integrity"
+            mitre_tags: []
+            description: "An EVTX record had mismatched leading/trailing size copies or truncated payload bytes and was skipped without losing later records."
+            remediation: "Correlate with adjacent records and torn-chunk recovery output to confirm no critical events were hidden."
+        }
+    ]
+}
+
+pub fn find_rule_doc(rule_id: str) -> Option<RuleDoc> {
+    let want = rule_id.trim()
+    let docs = builtin_rule_docs()
+    for d in docs {
+        if std.text.eq_ignore_ascii_case(d.rule_id, want) {
+            return .Some(d.clone())
+        }
+    }
+    .None
+}
+
+pub fn abs_diff_u64(a: u64, b: u64) -> u64 {
+    if a >= b { a - b } else { b - a }
+}
+
+pub fn check_file_header_anomalies(hdr: EvtxFileHeader, mut out: Vec<Anomaly>) {
+    if !hdr.valid_magic {
+        out.push(Anomaly {
+            rule_id: "EVTX-TAMPER-003"
+            severity: .High
+            chunk_index: 0u64
+            record_id: 0u64
+            file_offset: 0u64
+            message: "Invalid EVTX file header signature (expected ElfFile\\0)"
+            evidence: "file_size=${hdr.file_size}"
+        })
+        return
+    }
+    if !hdr.checksum_ok {
+        out.push(Anomaly {
+            rule_id: "EVTX-TAMPER-003"
+            severity: .High
+            chunk_index: 0u64
+            record_id: 0u64
+            file_offset: 124u64
+            message: "EVTX file header CRC32 mismatch"
+            evidence: "stored=${hex_u32(hdr.stored_checksum)} computed=${hex_u32(hdr.computed_checksum)}"
+        })
+    }
+    if hdr.is_dirty {
+        out.push(Anomaly {
+            rule_id: "EVTX-TAMPER-003"
+            severity: .Informational
+            chunk_index: 0u64
+            record_id: 0u64
+            file_offset: 120u64
+            message: "EVTX file header dirty flag is set (log was active or not cleanly closed)"
+            evidence: "flags=${hex_u32(hdr.flags)}"
+        })
+    }
+    if hdr.trailing_bytes > 0u64 {
+        out.push(Anomaly {
+            rule_id: "EVTX-TAMPER-003"
+            severity: .Medium
+            chunk_index: 0u64
+            record_id: 0u64
+            file_offset: hdr.file_size - hdr.trailing_bytes
+            message: "EVTX contains trailing or incomplete chunk bytes past the last full 64 KiB chunk"
+            evidence: "trailing_bytes=${hdr.trailing_bytes}"
+        })
+    }
+}
+
+pub fn check_chunk_anomalies(ch: ChunkHeaderInfo, mut out: Vec<Anomaly>) {
+    if !ch.valid_magic {
+        out.push(Anomaly {
+            rule_id: "EVTX-TAMPER-002"
+            severity: .High
+            chunk_index: ch.chunk_index
+            record_id: 0u64
+            file_offset: ch.file_offset
+            message: "Invalid chunk signature (expected ElfChnk\\0)"
+            evidence: "offset=${ch.file_offset}"
+        })
+        return
+    }
+    if ch.is_truncated {
+        out.push(Anomaly {
+            rule_id: "EVTX-TAMPER-003"
+            severity: .Medium
+            chunk_index: ch.chunk_index
+            record_id: 0u64
+            file_offset: ch.file_offset
+            message: "Final chunk is truncated below 64 KiB; surviving records recovered up to EOF"
+            evidence: "allocated=${ch.allocated_records}"
+        })
+        return
+    }
+    if !ch.header_checksum_ok {
+        out.push(Anomaly {
+            rule_id: "EVTX-TAMPER-002"
+            severity: .High
+            chunk_index: ch.chunk_index
+            record_id: 0u64
+            file_offset: ch.file_offset + 124u64
+            message: "Chunk ${ch.chunk_index} header CRC32 mismatch"
+            evidence: "stored=${hex_u32(ch.stored_header_checksum)} computed=${hex_u32(ch.computed_header_checksum)}"
+        })
+    }
+    if !ch.events_checksum_ok {
+        out.push(Anomaly {
+            rule_id: "EVTX-TAMPER-002"
+            severity: .High
+            chunk_index: ch.chunk_index
+            record_id: 0u64
+            file_offset: ch.file_offset + 52u64
+            message: "Chunk ${ch.chunk_index} event-records CRC32 mismatch"
+            evidence: "stored=${hex_u32(ch.stored_events_checksum)} computed=${hex_u32(ch.computed_events_checksum)} free_space=${ch.free_space_offset}"
+        })
+    }
+}
+
+pub fn check_event_anomalies(
+    events: [EvtxEvent],
+    skew_secs: u64,
+    mut out: Vec<Anomaly>,
+    mut stats: ParseStats,
+) {
+    let skew_ticks: u64 = skew_secs * 10000000u64
+    let have_prev_id = false
+    let prev_id: u64 = 0u64
+    let prev_chunk: u64 = 0u64
+    let prev_ft: u64 = 0u64
+    let have_prev_ft = false
+
+    for ev in events {
+        if ev.provenance == .Slack {
+            out.push(Anomaly {
+                rule_id: "EVTX-TAMPER-006"
+                severity: .Medium
+                chunk_index: ev.chunk_index
+                record_id: ev.record_id
+                file_offset: ev.file_offset
+                message: "Recovered slack/deleted EventID ${ev.event_id} (${ev.channel})"
+                evidence: "written=${ev.written_time}"
+            })
+            continue
+        }
+
+        // Log clearing detection (Security 1102, System 104)
+        let ch_low = std.text.ascii_lower_str(ev.channel)
+        if (ev.event_id == 1102u32 && (ch_low.contains("security") || ch_low.len() == 0u64))
+            || (ev.event_id == 104u32 && ch_low.contains("system")) {
+            stats.log_clear_events += 1u64
+            out.push(Anomaly {
+                rule_id: "EVTX-TAMPER-001"
+                severity: .Critical
+                chunk_index: ev.chunk_index
+                record_id: ev.record_id
+                file_offset: ev.file_offset
+                message: "Event log cleared detected (EventID ${ev.event_id} on ${ev.channel})"
+                evidence: "computer=${ev.computer} time=${ev.written_time}"
+            })
+        }
+
+        // Allocated EventRecordID sequence gap check
+        if ev.provenance == .Allocated && ev.record_id > 0u64 {
+            if have_prev_id && ev.record_id > prev_id + 1u64 && stats.record_id_gaps < 200u64 {
+                let missing = ev.record_id - prev_id - 1u64
+                stats.record_id_gaps += 1u64
+                out.push(Anomaly {
+                    rule_id: "EVTX-TAMPER-004"
+                    severity: .High
+                    chunk_index: ev.chunk_index
+                    record_id: ev.record_id
+                    file_offset: ev.file_offset
+                    message: "EventRecordID gap: expected ${prev_id + 1u64}, got ${ev.record_id} (${missing} missing)"
+                    evidence: "prev_id=${prev_id} curr_id=${ev.record_id}"
+                })
+            }
+            if !have_prev_id || ev.record_id > prev_id {
+                prev_id = ev.record_id
+                have_prev_id = true
+            }
+        }
+
+        // Header FILETIME vs System/TimeCreated/@SystemTime skew (timestomp indicator)
+        if ev.written_filetime > 0u64 && ev.time_created_filetime > 0u64 {
+            let delta = abs_diff_u64(ev.written_filetime, ev.time_created_filetime)
+            if delta > skew_ticks && stats.timestomp_anomalies < 200u64 {
+                let dsec = delta / 10000000u64
+                stats.timestomp_anomalies += 1u64
+                out.push(Anomaly {
+                    rule_id: "EVTX-TAMPER-005"
+                    severity: .High
+                    chunk_index: ev.chunk_index
+                    record_id: ev.record_id
+                    file_offset: ev.file_offset
+                    message: "Header/event timestamp skew of ${dsec}s (threshold ${skew_secs}s)"
+                    evidence: "header=${ev.written_time} event=${ev.time_created}"
+                })
+            }
+        }
+
+        // Backward time jump within the same chunk (allocated records)
+        if ev.provenance == .Allocated && ev.written_filetime > 0u64 {
+            if have_prev_ft && ev.chunk_index == prev_chunk && ev.written_filetime + skew_ticks < prev_ft && stats.timestomp_anomalies < 200u64 {
+                let back_s = (prev_ft - ev.written_filetime) / 10000000u64
+                stats.timestomp_anomalies += 1u64
+                out.push(Anomaly {
+                    rule_id: "EVTX-TAMPER-005"
+                    severity: .Medium
+                    chunk_index: ev.chunk_index
+                    record_id: ev.record_id
+                    file_offset: ev.file_offset
+                    message: "Backward written_time jump of ${back_s}s inside chunk ${ev.chunk_index}"
+                    evidence: "record_id=${ev.record_id} time=${ev.written_time}"
+                })
+            }
+            prev_chunk = ev.chunk_index
+            prev_ft = ev.written_filetime
+            have_prev_ft = true
+        }
+    }
+}

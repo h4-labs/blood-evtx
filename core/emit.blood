@@ -1,0 +1,462 @@
+// Output formatters for blood-evtx:
+// summary, json, jsonl, csv (CWE-1236 formula-neutralized), sarif (2.1.0), xml, timeline, anomalies.
+
+pub fn push_json_str(mut out: std.bytes.Bytes, s: str) {
+    out.push_byte(34u8)
+    let b = std.bytes.of_str(s)
+    for i in 0u64..b.len() {
+        let ch = b[i]
+        match ch {
+            34u8 => out.push_str("\\\"")
+            92u8 => out.push_str("\\\\")
+            8u8 => out.push_str("\\b")
+            12u8 => out.push_str("\\f")
+            10u8 => out.push_str("\\n")
+            13u8 => out.push_str("\\r")
+            9u8 => out.push_str("\\t")
+            _ => {
+                if ch < 32u8 {
+                    out.push_str("\\u00")
+                    push_hex_byte_upper(mut out, ch)
+                } else {
+                    out.push_byte(ch)
+                }
+            }
+        }
+    }
+    out.push_byte(34u8)
+}
+
+// Neutralizes spreadsheet formula injection (CWE-1236) before RFC 4180 CSV quoting.
+pub fn csv_safe_cell(s: str) -> str {
+    let needs_prefix = false
+    if s.len() > 0u64 {
+        let b = std.bytes.of_str(s)
+        loop (i: u64 = 0u64) {
+            if i >= b.len() { break }
+            let ch = b[i]
+            if ch == 61u8 || ch == 43u8 || ch == 45u8 || ch == 64u8 || ch == 9u8 || ch == 13u8 {
+                needs_prefix = true
+                break
+            }
+            if ch > 32u8 {
+                break
+            }
+            continue(i + 1u64)
+        }
+    }
+    let val = if needs_prefix { "'$s" } else { s }
+    let out = std.bytes.Bytes.with_capacity(val.len() + 4u64)
+    out.push_byte(34u8)
+    let vb = std.bytes.of_str(val)
+    for i in 0u64..vb.len() {
+        let ch = vb[i]
+        if ch == 34u8 {
+            out.push_str("\"\"")
+        } else if ch == 10u8 || ch == 13u8 {
+            out.push_byte(32u8)
+        } else {
+            out.push_byte(ch)
+        }
+    }
+    out.push_byte(34u8)
+    try { out.to_str()? } catch { std.Malformed { .. } => "\"\"" }
+}
+
+pub fn emit_summary(r: ScanReport) -> str {
+    let out = std.bytes.Bytes.with_capacity(2048u64)
+    out.push_str("blood-evtx ")
+    out.push_str(VERSION)
+    out.push_str(" | ")
+    out.push_str(r.source_name)
+    out.push_byte(10u8)
+    out.push_str("Header: magic=")
+    out.push_str(if r.file_header.valid_magic { "ok" } else { "INVALID" })
+    out.push_str(" ver=${r.file_header.major_version}.${r.file_header.minor_version}")
+    out.push_str(" chunks=${r.stats.total_chunks} valid=${r.stats.valid_chunks} truncated=${r.stats.truncated_chunks} bad_crc=${r.stats.bad_crc_chunks}")
+    out.push_str(" header_crc=")
+    out.push_str(if r.file_header.checksum_ok { "ok" } else { "MISMATCH" })
+    out.push_byte(10u8)
+    out.push_str("Records: allocated=${r.stats.allocated_records} slack=${r.stats.slack_records} recovered=${r.stats.recovered_records} errors=${r.stats.record_errors}")
+    out.push_str(" guards(cwe776=${r.stats.template_budget_blocks} depth=${r.stats.binxml_depth_blocks} cycles=${r.stats.cycle_stops})")
+    out.push_byte(10u8)
+    out.push_str("Detections: sigma_hits=${r.sigma_hits.len()} (rules=${r.rules_loaded}) anomalies=${r.anomalies.len()} log_clears=${r.stats.log_clear_events} id_gaps=${r.stats.record_id_gaps} timestomp=${r.stats.timestomp_anomalies}")
+    out.push_byte(10u8)
+    if r.sigma_hits.len() > 0u64 {
+        out.push_str("\nSigma Hits:\n")
+        let limit = if r.sigma_hits.len() > 40u64 { 40u64 } else { r.sigma_hits.len() }
+        for i in 0u64..limit {
+            let h = r.sigma_hits[i]
+            out.push_str("  [")
+            out.push_str(severity_str(h.level))
+            out.push_str("] ")
+            out.push_str(h.title)
+            out.push_str(" | ")
+            out.push_str(h.timestamp)
+            out.push_str(" | ")
+            out.push_str(provenance_str(h.provenance))
+            out.push_str(" | ")
+            out.push_str(h.matched_summary)
+            out.push_byte(10u8)
+        }
+    }
+    if r.anomalies.len() > 0u64 {
+        out.push_str("\nAnomalies:\n")
+        let limit = if r.anomalies.len() > 40u64 { 40u64 } else { r.anomalies.len() }
+        for i in 0u64..limit {
+            let a = r.anomalies[i]
+            out.push_str("  [")
+            out.push_str(severity_str(a.severity))
+            out.push_str("] ")
+            out.push_str(a.rule_id)
+            out.push_str(" (chunk=${a.chunk_index} rec=${a.record_id} off=${a.file_offset}): ")
+            out.push_str(a.message)
+            out.push_byte(10u8)
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn emit_report_json(r: ScanReport) -> str {
+    let out = std.bytes.Bytes.with_capacity(4096u64)
+    out.push_str("{\"schema\":\"blood-evtx-report/v1\",\"version\":")
+    push_json_str(mut out, VERSION)
+    out.push_str(",\"source\":")
+    push_json_str(mut out, r.source_name)
+    out.push_str(",\"file_header\":{\"valid_magic\":")
+    out.push_str(if r.file_header.valid_magic { "true" } else { "false" })
+    out.push_str(",\"major_version\":${r.file_header.major_version},\"minor_version\":${r.file_header.minor_version}")
+    out.push_str(",\"chunk_count\":${r.file_header.chunk_count},\"next_record_id\":${r.file_header.next_record_id}")
+    out.push_str(",\"is_dirty\":")
+    out.push_str(if r.file_header.is_dirty { "true" } else { "false" })
+    out.push_str(",\"checksum_ok\":")
+    out.push_str(if r.file_header.checksum_ok { "true" } else { "false" })
+    out.push_str(",\"stored_checksum\":")
+    push_json_str(mut out, hex_u32(r.file_header.stored_checksum))
+    out.push_str(",\"computed_checksum\":")
+    push_json_str(mut out, hex_u32(r.file_header.computed_checksum))
+    out.push_str(",\"file_size\":${r.file_header.file_size},\"trailing_bytes\":${r.file_header.trailing_bytes}}")
+    out.push_str(",\"stats\":{\"total_chunks\":${r.stats.total_chunks},\"valid_chunks\":${r.stats.valid_chunks}")
+    out.push_str(",\"truncated_chunks\":${r.stats.truncated_chunks},\"bad_crc_chunks\":${r.stats.bad_crc_chunks}")
+    out.push_str(",\"allocated_records\":${r.stats.allocated_records},\"slack_records\":${r.stats.slack_records}")
+    out.push_str(",\"recovered_records\":${r.stats.recovered_records},\"record_errors\":${r.stats.record_errors}")
+    out.push_str(",\"template_budget_blocks\":${r.stats.template_budget_blocks},\"binxml_depth_blocks\":${r.stats.binxml_depth_blocks}")
+    out.push_str(",\"cycle_stops\":${r.stats.cycle_stops},\"record_id_gaps\":${r.stats.record_id_gaps}")
+    out.push_str(",\"timestomp_anomalies\":${r.stats.timestomp_anomalies},\"log_clear_events\":${r.stats.log_clear_events}")
+    out.push_str(",\"rules_loaded\":${r.rules_loaded},\"events_truncated\":")
+    out.push_str(if r.stats.events_truncated { "true" } else { "false" })
+    out.push_str("},\"chunks\":[")
+    for i in 0u64..r.chunks.len() {
+        if i > 0u64 { out.push_byte(44u8) }
+        let c = r.chunks[i]
+        out.push_str("{\"index\":${c.chunk_index},\"offset\":${c.file_offset},\"valid_magic\":")
+        out.push_str(if c.valid_magic { "true" } else { "false" })
+        out.push_str(",\"truncated\":")
+        out.push_str(if c.is_truncated { "true" } else { "false" })
+        out.push_str(",\"header_crc_ok\":")
+        out.push_str(if c.header_checksum_ok { "true" } else { "false" })
+        out.push_str(",\"events_crc_ok\":")
+        out.push_str(if c.events_checksum_ok { "true" } else { "false" })
+        out.push_str(",\"first_record_id\":${c.first_event_record_id},\"last_record_id\":${c.last_event_record_id}")
+        out.push_str(",\"free_space_offset\":${c.free_space_offset},\"allocated\":${c.allocated_records}")
+        out.push_str(",\"slack\":${c.slack_records},\"recovered\":${c.recovered_records},\"errors\":${c.parse_errors}}")
+    }
+    out.push_str("],\"sigma_hits\":[")
+    for i in 0u64..r.sigma_hits.len() {
+        if i > 0u64 { out.push_byte(44u8) }
+        let h = r.sigma_hits[i]
+        out.push_str("{\"rule_id\":")
+        push_json_str(mut out, h.rule_id)
+        out.push_str(",\"title\":")
+        push_json_str(mut out, h.title)
+        out.push_str(",\"level\":")
+        push_json_str(mut out, severity_str(h.level))
+        out.push_str(",\"tags\":[")
+        for ti in 0u64..h.tags.len() {
+            if ti > 0u64 { out.push_byte(44u8) }
+            push_json_str(mut out, h.tags[ti])
+        }
+        out.push_str("],\"chunk_index\":${h.chunk_index},\"record_id\":${h.record_id},\"event_id\":${h.event_id}")
+        out.push_str(",\"channel\":")
+        push_json_str(mut out, h.channel)
+        out.push_str(",\"computer\":")
+        push_json_str(mut out, h.computer)
+        out.push_str(",\"timestamp\":")
+        push_json_str(mut out, h.timestamp)
+        out.push_str(",\"provenance\":")
+        push_json_str(mut out, provenance_str(h.provenance))
+        out.push_str(",\"summary\":")
+        push_json_str(mut out, h.matched_summary)
+        out.push_byte(125u8)
+    }
+    out.push_str("],\"anomalies\":[")
+    for i in 0u64..r.anomalies.len() {
+        if i > 0u64 { out.push_byte(44u8) }
+        let a = r.anomalies[i]
+        out.push_str("{\"rule_id\":")
+        push_json_str(mut out, a.rule_id)
+        out.push_str(",\"severity\":")
+        push_json_str(mut out, severity_str(a.severity))
+        out.push_str(",\"chunk_index\":${a.chunk_index},\"record_id\":${a.record_id},\"file_offset\":${a.file_offset}")
+        out.push_str(",\"message\":")
+        push_json_str(mut out, a.message)
+        out.push_str(",\"evidence\":")
+        push_json_str(mut out, a.evidence)
+        out.push_byte(125u8)
+    }
+    out.push_str("],\"events\":[")
+    let ev_limit = if r.events.len() > 500u64 { 500u64 } else { r.events.len() }
+    for i in 0u64..ev_limit {
+        if i > 0u64 { out.push_byte(44u8) }
+        push_event_json(mut out, r.events[i])
+    }
+    out.push_str("],\"warnings\":[")
+    for i in 0u64..r.warnings.len() {
+        if i > 0u64 { out.push_byte(44u8) }
+        push_json_str(mut out, r.warnings[i])
+    }
+    out.push_str("]}")
+    try { out.to_str()? } catch { std.Malformed { .. } => "{\"error\":\"utf8\"}" }
+}
+
+pub fn push_event_json(mut out: std.bytes.Bytes, ev: EvtxEvent) {
+    out.push_str("{\"chunk\":${ev.chunk_index},\"offset\":${ev.file_offset},\"record_id\":${ev.record_id}")
+    out.push_str(",\"provenance\":")
+    push_json_str(mut out, provenance_str(ev.provenance))
+    out.push_str(",\"event_id\":${ev.event_id},\"written_time\":")
+    push_json_str(mut out, ev.written_time)
+    out.push_str(",\"time_created\":")
+    push_json_str(mut out, ev.time_created)
+    out.push_str(",\"channel\":")
+    push_json_str(mut out, ev.channel)
+    out.push_str(",\"provider\":")
+    push_json_str(mut out, ev.provider)
+    out.push_str(",\"computer\":")
+    push_json_str(mut out, ev.computer)
+    out.push_str(",\"level\":")
+    push_json_str(mut out, ev.level)
+    out.push_str(",\"event_data\":{")
+    for di in 0u64..ev.event_data.len() {
+        if di > 0u64 { out.push_byte(44u8) }
+        push_json_str(mut out, ev.event_data[di].key)
+        out.push_byte(58u8)
+        push_json_str(mut out, ev.event_data[di].value)
+    }
+    out.push_byte(125u8)
+    if ev.user_data.len() > 0u64 {
+        out.push_str(",\"user_data\":{")
+        for ui in 0u64..ev.user_data.len() {
+            if ui > 0u64 { out.push_byte(44u8) }
+            push_json_str(mut out, ev.user_data[ui].key)
+            out.push_byte(58u8)
+            push_json_str(mut out, ev.user_data[ui].value)
+        }
+        out.push_byte(125u8)
+    }
+    if ev.xml.len() > 0u64 {
+        out.push_str(",\"xml\":")
+        push_json_str(mut out, ev.xml)
+    }
+    out.push_byte(125u8)
+}
+
+pub fn emit_jsonl(r: ScanReport) -> str {
+    let out = std.bytes.Bytes.with_capacity(4096u64)
+    for ev in r.events {
+        push_event_json(mut out, ev)
+        out.push_byte(10u8)
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn emit_csv(r: ScanReport) -> str {
+    let out = std.bytes.Bytes.with_capacity(4096u64)
+    out.push_str("timestamp,record_id,chunk,provenance,event_id,level,channel,provider,computer,details\n")
+    for ev in r.events {
+        let ts = if ev.time_created.len() > 0u64 { ev.time_created.clone() } else { ev.written_time.clone() }
+        let details = std.bytes.Bytes.with_capacity(128u64)
+        for i in 0u64..ev.event_data.len() {
+            if i > 0u64 { details.push_str("; ") }
+            details.push_str(ev.event_data[i].key)
+            details.push_byte(61u8)
+            details.push_str(ev.event_data[i].value)
+        }
+        let dstr = std.text.from_utf8_lossy(details.view_of())
+        out.push_str(csv_safe_cell(ts))
+        out.push_byte(44u8)
+        out.push_u64(ev.record_id)
+        out.push_byte(44u8)
+        out.push_u64(ev.chunk_index)
+        out.push_byte(44u8)
+        out.push_str(csv_safe_cell(provenance_str(ev.provenance)))
+        out.push_byte(44u8)
+        out.push_u64(ev.event_id.to_u64())
+        out.push_byte(44u8)
+        out.push_str(csv_safe_cell(ev.level))
+        out.push_byte(44u8)
+        out.push_str(csv_safe_cell(ev.channel))
+        out.push_byte(44u8)
+        out.push_str(csv_safe_cell(ev.provider))
+        out.push_byte(44u8)
+        out.push_str(csv_safe_cell(ev.computer))
+        out.push_byte(44u8)
+        out.push_str(csv_safe_cell(dstr))
+        out.push_byte(10u8)
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn emit_sarif(r: ScanReport) -> str {
+    let out = std.bytes.Bytes.with_capacity(4096u64)
+    out.push_str("{\"$$schema\":\"https://json.schemastore.org/sarif-2.1.0.json\",\"version\":\"2.1.0\",\"runs\":[{\"tool\":{\"driver\":{\"name\":\"blood-evtx\",\"version\":")
+    push_json_str(mut out, VERSION)
+    out.push_str(",\"rules\":[")
+    let docs = builtin_rule_docs()
+    for i in 0u64..docs.len() {
+        if i > 0u64 { out.push_byte(44u8) }
+        let d = docs[i]
+        out.push_str("{\"id\":")
+        push_json_str(mut out, d.rule_id)
+        out.push_str(",\"name\":")
+        push_json_str(mut out, d.title)
+        out.push_str(",\"shortDescription\":{\"text\":")
+        push_json_str(mut out, d.title)
+        out.push_str("},\"fullDescription\":{\"text\":")
+        push_json_str(mut out, d.description)
+        out.push_str("},\"help\":{\"text\":")
+        push_json_str(mut out, d.remediation)
+        out.push_str("}}")
+    }
+    out.push_str("]}},\"results\":[")
+    let first = true
+    for a in r.anomalies {
+        if !first { out.push_byte(44u8) }
+        first = false
+        let lvl = match a.severity {
+            .Critical => "error"
+            .High => "error"
+            .Medium => "warning"
+            _ => "note"
+        }
+        out.push_str("{\"ruleId\":")
+        push_json_str(mut out, a.rule_id)
+        out.push_str(",\"level\":")
+        push_json_str(mut out, lvl)
+        out.push_str(",\"message\":{\"text\":")
+        push_json_str(mut out, a.message)
+        out.push_str("},\"locations\":[{\"physicalLocation\":{\"artifactLocation\":{\"uri\":")
+        push_json_str(mut out, r.source_name)
+        out.push_str("},\"region\":{\"byteOffset\":${a.file_offset}}}}]}")
+    }
+    for h in r.sigma_hits {
+        if !first { out.push_byte(44u8) }
+        first = false
+        let lvl = match h.level {
+            .Critical => "error"
+            .High => "error"
+            .Medium => "warning"
+            _ => "note"
+        }
+        out.push_str("{\"ruleId\":")
+        push_json_str(mut out, h.rule_id)
+        out.push_str(",\"level\":")
+        push_json_str(mut out, lvl)
+        out.push_str(",\"message\":{\"text\":")
+        push_json_str(mut out, "${h.title}: ${h.matched_summary}")
+        out.push_str("},\"locations\":[{\"physicalLocation\":{\"artifactLocation\":{\"uri\":")
+        push_json_str(mut out, r.source_name)
+        out.push_str("}}}]}")
+    }
+    out.push_str("]}]}")
+    try { out.to_str()? } catch { std.Malformed { .. } => "{}" }
+}
+
+pub fn emit_xml(r: ScanReport) -> str {
+    let out = std.bytes.Bytes.with_capacity(4096u64)
+    for ev in r.events {
+        if ev.xml.len() > 0u64 {
+            out.push_str(ev.xml)
+            out.push_byte(10u8)
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn emit_timeline_md(r: ScanReport) -> str {
+    let out = std.bytes.Bytes.with_capacity(2048u64)
+    out.push_str("| Timestamp | Provenance | EventID | Channel | Computer | Summary |\n")
+    out.push_str("| --- | --- | --- | --- | --- | --- |\n")
+    for h in r.sigma_hits {
+        out.push_str("| `${h.timestamp}` | `${provenance_str(h.provenance)}` | `${h.event_id}` | ${h.channel} | ${h.computer} | **${h.title}** — ${h.matched_summary.replace("|", "\\|")} |\n")
+    }
+    for a in r.anomalies {
+        out.push_str("| `chunk ${a.chunk_index}` | `anomaly` | `${a.rule_id}` | - | - | ${a.message.replace("|", "\\|")} |\n")
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn emit_anomalies_json(r: ScanReport) -> str {
+    let out = std.bytes.Bytes.with_capacity(1024u64)
+    out.push_str("{\"source\":")
+    push_json_str(mut out, r.source_name)
+    out.push_str(",\"anomalies\":[")
+    for i in 0u64..r.anomalies.len() {
+        if i > 0u64 { out.push_byte(44u8) }
+        let a = r.anomalies[i]
+        out.push_str("{\"rule_id\":")
+        push_json_str(mut out, a.rule_id)
+        out.push_str(",\"severity\":")
+        push_json_str(mut out, severity_str(a.severity))
+        out.push_str(",\"chunk_index\":${a.chunk_index},\"record_id\":${a.record_id},\"file_offset\":${a.file_offset}")
+        out.push_str(",\"message\":")
+        push_json_str(mut out, a.message)
+        out.push_str(",\"evidence\":")
+        push_json_str(mut out, a.evidence)
+        out.push_byte(125u8)
+    }
+    out.push_str("]}")
+    try { out.to_str()? } catch { std.Malformed { .. } => "{}" }
+}
+
+pub fn emit_rules_json() -> str {
+    let out = std.bytes.Bytes.with_capacity(4096u64)
+    out.push_str("{\"tamper_rules\":[")
+    let docs = builtin_rule_docs()
+    for i in 0u64..docs.len() {
+        if i > 0u64 { out.push_byte(44u8) }
+        let d = docs[i]
+        out.push_str("{\"id\":")
+        push_json_str(mut out, d.rule_id)
+        out.push_str(",\"title\":")
+        push_json_str(mut out, d.title)
+        out.push_str(",\"severity\":")
+        push_json_str(mut out, severity_str(d.severity))
+        out.push_str(",\"category\":")
+        push_json_str(mut out, d.category)
+        out.push_str(",\"description\":")
+        push_json_str(mut out, d.description)
+        out.push_str(",\"remediation\":")
+        push_json_str(mut out, d.remediation)
+        out.push_byte(125u8)
+    }
+    out.push_str("],\"sigma_rules\":[")
+    let srules = load_builtin_sigma_rules()
+    for j in 0u64..srules.len() {
+        if j > 0u64 { out.push_byte(44u8) }
+        let s = srules[j]
+        out.push_str("{\"id\":")
+        push_json_str(mut out, s.id)
+        out.push_str(",\"title\":")
+        push_json_str(mut out, s.title)
+        out.push_str(",\"level\":")
+        push_json_str(mut out, severity_str(s.level))
+        out.push_str(",\"tags\":[")
+        for ti in 0u64..s.tags.len() {
+            if ti > 0u64 { out.push_byte(44u8) }
+            push_json_str(mut out, s.tags[ti])
+        }
+        out.push_str("]}")
+    }
+    out.push_str("]}")
+    try { out.to_str()? } catch { std.Malformed { .. } => "{}" }
+}

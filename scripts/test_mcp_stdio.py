@@ -1,0 +1,52 @@
+#!/usr/bin/env python3
+"""End-to-end stdio MCP protocol test for blood-evtx (7 tools + error codes)."""
+import json
+import subprocess
+import sys
+
+BIN = sys.argv[1]
+EVTX = sys.argv[2]
+
+reqs = [
+    {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}},
+    {"jsonrpc": "2.0", "method": "notifications/initialized"},
+    {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+    {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "evtx_info", "arguments": {"path": EVTX}}},
+    {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "evtx_parse", "arguments": {"path": EVTX, "format": "jsonl"}}},
+    {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "evtx_carve_slack", "arguments": {"path": EVTX}}},
+    {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "evtx_detect_sigma", "arguments": {"path": EVTX, "format": "json"}}},
+    {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "evtx_anomalies", "arguments": {"path": EVTX, "skew_secs": 60}}},
+    {"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "evtx_timeline", "arguments": {"path": EVTX}}},
+    {"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "evtx_explain_rule", "arguments": {"rule_id": "EVTX-TAMPER-001"}}},
+    {"jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": {"name": "evtx_missing", "arguments": {}}},
+    {"jsonrpc": "2.0", "id": 11, "method": "nope/method"},
+    {"jsonrpc": "2.0", "id": 12},
+]
+
+payload = "\n".join(json.dumps(r) for r in reqs) + "\n{bad json\n"
+proc = subprocess.run([BIN, "mcp"], input=payload, text=True, capture_output=True, check=True)
+lines = [ln for ln in proc.stdout.splitlines() if ln.strip()]
+msgs = [json.loads(ln) for ln in lines]
+by_id = {m.get("id"): m for m in msgs}
+
+assert len(msgs) == 13, f"expected 13 responses, got {len(msgs)}: {lines}"
+assert by_id[1]["result"]["serverInfo"]["name"] == "blood-evtx"
+tools = [t["name"] for t in by_id[2]["result"]["tools"]]
+assert len(tools) == 7, f"expected 7 tools, got {tools}"
+
+info_json = json.loads(by_id[3]["result"]["content"][0]["text"])
+assert info_json["schema"] == "blood-evtx-report/v1"
+assert info_json["file_header"]["valid_magic"] is True
+
+assert "result" in by_id[4]
+assert "result" in by_id[5]
+assert "result" in by_id[6]
+assert "result" in by_id[7]
+assert "Timestamp" in by_id[8]["result"]["content"][0]["text"]
+assert "1102" in by_id[9]["result"]["content"][0]["text"]
+assert by_id[10]["error"]["code"] == -32602
+assert by_id[11]["error"]["code"] == -32601
+assert by_id[12]["error"]["code"] == -32600
+parse_errs = [m for m in msgs if m.get("id") is None and m.get("error", {}).get("code") == -32700]
+assert len(parse_errs) == 1, f"expected -32700 parse error, got {msgs[-2:]}"
+print(f"MCP STDIO SUITE PASSED: 13/13 checks (7 tools, errors -32600/-32601/-32602/-32700)")

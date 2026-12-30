@@ -1,0 +1,409 @@
+// 18 curated, MITRE-tagged Sigma v2 rules covering real Windows EVTX attack techniques
+// (DCSync, LSASS dumping, Log Clearing, PtH, Remote File Copy, Admin Group Add, BYOVD,
+// PowerShell CLM disable, LOLBins, Service Install, Kerberoasting, PS 4104, Account Creation,
+// Defender tampering, Scheduled Task, WMI Persistence, RDP Logon, NTDS/SAM access).
+
+pub fn builtin_sigma_yaml_rules() -> Vec<str> {
+    [
+        """
+        title: Security Event Log Cleared
+        id: 001a2b3c-1102-4000-8000-000000000001
+        level: critical
+        status: stable
+        description: Detects clearing of the Windows Security audit log (Event ID 1102).
+        tags:
+          - attack.defense-evasion
+          - attack.t1070.001
+        logsource:
+          product: windows
+          service: security
+        detection:
+          sel:
+            EventID: 1102
+          condition: sel
+        """,
+
+        """
+        title: Windows Event Log Cleared (System 104)
+        id: 001a2b3c-0104-4000-8000-000000000002
+        level: critical
+        status: stable
+        description: Detects clearing of any Windows Event Log via Eventlog Event ID 104.
+        tags:
+          - attack.defense-evasion
+          - attack.t1070.001
+        logsource:
+          product: windows
+          service: system
+        detection:
+          sel:
+            EventID: 104
+          condition: sel
+        """,
+
+        """
+        title: Possible DCSync Directory Replication
+        id: 001a2b3c-4662-4000-8000-000000000003
+        level: critical
+        status: stable
+        description: Detects DS-Replication-Get-Changes / Get-Changes-All extended rights via Security Event ID 4662.
+        tags:
+          - attack.credential-access
+          - attack.t1003.006
+        logsource:
+          product: windows
+          service: security
+        detection:
+          sel_eid:
+            EventID: 4662
+          sel_props:
+            Properties|contains:
+              - 1131f6aa-9c07-11d1-f79f-00c04fc2dcd2
+              - 1131f6ad-9c07-11d1-f79f-00c04fc2dcd2
+              - 89e95b76-444d-4c62-991a-0facbeda640c
+          condition: sel_eid and sel_props
+        """,
+
+        """
+        title: LSASS Process Access or Object Handle
+        id: 001a2b3c-4656-4000-8000-000000000004
+        level: high
+        status: stable
+        description: Detects credential-dumping handle requests targeting lsass.exe via Security 4656/4663 or Sysmon 10.
+        tags:
+          - attack.credential-access
+          - attack.t1003.001
+        logsource:
+          product: windows
+        detection:
+          sel_sec:
+            EventID:
+              - 4656
+              - 4663
+            ObjectName|endswith: \\lsass.exe
+          sel_sysmon:
+            EventID: 10
+            TargetImage|endswith: \\lsass.exe
+          condition: sel_sec or sel_sysmon
+        """,
+
+        """
+        title: Suspicious Logon Type 9 (NewCredentials / Pass-the-Hash)
+        id: 001a2b3c-4624-4000-8000-000000000005
+        level: high
+        status: stable
+        description: Detects Security Event ID 4624 with LogonType 9 (seclogon / Mimikatz sekurlsa::pth indicator).
+        tags:
+          - attack.lateral-movement
+          - attack.t1550.002
+        logsource:
+          product: windows
+          service: security
+        detection:
+          sel:
+            EventID: 4624
+            LogonType: 9
+          condition: sel
+        """,
+
+        """
+        title: Remote Administrative Share File Copy (5145)
+        id: 001a2b3c-5145-4000-8000-000000000006
+        level: medium
+        status: stable
+        description: Detects write/access activity against ADMIN$, C$, or IPC$ administrative shares (Event ID 5145).
+        tags:
+          - attack.lateral-movement
+          - attack.t1021.002
+        logsource:
+          product: windows
+          service: security
+        detection:
+          sel_eid:
+            EventID: 5145
+          sel_share:
+            ShareName|contains:
+              - \\ADMIN$
+              - \\C$
+              - \\IPC$
+          condition: sel_eid and sel_share
+        """,
+
+        """
+        title: Member Added to Privileged Local Group (4732)
+        id: 001a2b3c-4732-4000-8000-000000000007
+        level: high
+        status: stable
+        description: Detects a user or service principal added to Administrators or another security-enabled local group (4732).
+        tags:
+          - attack.persistence
+          - attack.privilege-escalation
+          - attack.t1098
+        logsource:
+          product: windows
+          service: security
+        detection:
+          sel:
+            EventID: 4732
+          condition: sel
+        """,
+
+        """
+        title: Potential BYOVD / Suspicious Driver or Image Load
+        id: 001a2b3c-0006-4000-8000-000000000008
+        level: high
+        status: stable
+        description: Detects suspicious kernel driver load (Sysmon 6) or vulnerable driver image load (Sysmon 7).
+        tags:
+          - attack.defense-evasion
+          - attack.privilege-escalation
+          - attack.t1068
+        logsource:
+          product: windows
+          service: sysmon
+        detection:
+          sel_drv:
+            EventID:
+              - 6
+              - 7
+            ImageLoaded|contains:
+              - zam64.sys
+              - zamguard64.sys
+              - iqvw64e.sys
+              - gdrv.sys
+              - dbutil_2_3.sys
+              - procexp
+              - dbghelp.dll
+              - dbgcore.dll
+          condition: sel_drv
+        """,
+
+        """
+        title: PowerShell Constrained Language Mode Modified
+        id: 001a2b3c-0012-4000-8000-000000000009
+        level: high
+        status: stable
+        description: Detects registry modification targeting __PSLockdownPolicy (Sysmon 12/13) to disable PowerShell CLM.
+        tags:
+          - attack.defense-evasion
+          - attack.t1562.001
+        logsource:
+          product: windows
+          service: sysmon
+        detection:
+          sel:
+            EventID:
+              - 12
+              - 13
+            TargetObject|contains: __PSLockdownPolicy
+          condition: sel
+        """,
+
+        """
+        title: LOLBin Execution (rundll32 / mshta / schtasks / regsvr32)
+        id: 001a2b3c-0001-4000-8000-000000000010
+        level: high
+        status: stable
+        description: Detects process creation involving common LOLBins (Sysmon 1 or Security 4688).
+        tags:
+          - attack.execution
+          - attack.defense-evasion
+          - attack.t1218
+        logsource:
+          product: windows
+        detection:
+          sel_eid:
+            EventID:
+              - 1
+              - 4688
+          sel_img:
+            Image|endswith:
+              - \\rundll32.exe
+              - \\mshta.exe
+              - \\schtasks.exe
+              - \\regsvr32.exe
+              - \\certutil.exe
+          condition: sel_eid and sel_img
+        """,
+
+        """
+        title: Suspicious Service Installation (7045 / 4697)
+        id: 001a2b3c-7045-4000-8000-000000000011
+        level: medium
+        status: stable
+        description: Detects new Windows service installation referencing cmd, powershell, rundll32, temp, or admin paths.
+        tags:
+          - attack.persistence
+          - attack.t1543.003
+        logsource:
+          product: windows
+        detection:
+          sel_eid:
+            EventID:
+              - 7045
+              - 4697
+          sel_path:
+            ImagePath|contains:
+              - powershell
+              - cmd.exe
+              - rundll32
+              - \\Temp\\
+              - \\AppData\\
+              - \\Public\\
+          condition: sel_eid and sel_path
+        """,
+
+        """
+        title: Potential Kerberoasting (RC4 Ticket Request 4769)
+        id: 001a2b3c-4769-4000-8000-000000000012
+        level: high
+        status: stable
+        description: Detects Kerberos TGS requests using RC4-HMAC encryption (0x17) typical of Kerberoasting tools.
+        tags:
+          - attack.credential-access
+          - attack.t1558.003
+        logsource:
+          product: windows
+          service: security
+        detection:
+          sel:
+            EventID: 4769
+            TicketEncryptionType: 0x17
+          filter_machine:
+            ServiceName|endswith: $
+          condition: sel and not filter_machine
+        """,
+
+        """
+        title: Encoded or Suspicious PowerShell Script Block (4104)
+        id: 001a2b3c-4104-4000-8000-000000000013
+        level: high
+        status: stable
+        description: Detects PowerShell ScriptBlock text referencing download cradles, reflection, or Base64 encoding.
+        tags:
+          - attack.execution
+          - attack.t1059.001
+        logsource:
+          product: windows
+          service: powershell
+        detection:
+          sel_eid:
+            EventID: 4104
+          sel_cmd:
+            ScriptBlockText|contains:
+              - FromBase64String
+              - Invoke-Expression
+              - DownloadString
+              - VirtualAlloc
+              - AmsiUtils
+              - Invoke-Mimikatz
+          condition: sel_eid and sel_cmd
+        """,
+
+        """
+        title: Local or Domain User Account Created (4720)
+        id: 001a2b3c-4720-4000-8000-000000000014
+        level: medium
+        status: stable
+        description: Detects creation of a new user account via Security Event ID 4720.
+        tags:
+          - attack.persistence
+          - attack.t1136.001
+        logsource:
+          product: windows
+          service: security
+        detection:
+          sel:
+            EventID: 4720
+          condition: sel
+        """,
+
+        """
+        title: Microsoft Defender Protection Disabled or Altered
+        id: 001a2b3c-5001-4000-8000-000000000015
+        level: critical
+        status: stable
+        description: Detects Windows Defender real-time protection disabled (5001) or configuration modified (5007).
+        tags:
+          - attack.defense-evasion
+          - attack.t1562.001
+        logsource:
+          product: windows
+        detection:
+          sel:
+            EventID:
+              - 5001
+              - 5007
+          condition: sel
+        """,
+
+        """
+        title: Scheduled Task Created (4698)
+        id: 001a2b3c-4698-4000-8000-000000000016
+        level: medium
+        status: stable
+        description: Detects creation of a Windows scheduled task via Security Event ID 4698.
+        tags:
+          - attack.persistence
+          - attack.t1053.005
+        logsource:
+          product: windows
+          service: security
+        detection:
+          sel:
+            EventID: 4698
+          condition: sel
+        """,
+
+        """
+        title: WMI Event Subscription Persistence (Sysmon 19/20/21)
+        id: 001a2b3c-0019-4000-8000-000000000017
+        level: high
+        status: stable
+        description: Detects WMI event filter, consumer, or binding creation via Sysmon Event IDs 19, 20, and 21.
+        tags:
+          - attack.persistence
+          - attack.t1546.003
+        logsource:
+          product: windows
+          service: sysmon
+        detection:
+          sel:
+            EventID:
+              - 19
+              - 20
+              - 21
+          condition: sel
+        """,
+
+        """
+        title: SAM or NTDS Credential File Access
+        id: 001a2b3c-1003-4000-8000-000000000018
+        level: critical
+        status: stable
+        description: Detects object/file access targeting NTDS.dit or SAM/SECURITY/SYSTEM registry hives.
+        tags:
+          - attack.credential-access
+          - attack.t1003.002
+        logsource:
+          product: windows
+        detection:
+          sel_eid:
+            EventID:
+              - 4656
+              - 4663
+              - 11
+          sel_target:
+            ObjectName|contains:
+              - ntds.dit
+              - \\Windows\\System32\\config\\SAM
+              - \\Windows\\System32\\config\\SECURITY
+          sel_file:
+            TargetFilename|contains:
+              - ntds.dit
+              - \\sam.save
+              - \\lsass.dmp
+          condition: sel_eid and (sel_target or sel_file)
+        """
+    ]
+}

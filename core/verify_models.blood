@@ -1,0 +1,187 @@
+// Formal deterministic state-machine models and invariant verifiers for blood-evtx core.
+// Exhaustively verifies termination, cycle-freedom, and expansion budgets across adversarial
+// state spaces (and exposes mutant-kill checks to prove each invariant actually catches bugs).
+
+pub const VERIFY_MAX_TEMPLATE_EXPANSIONS: u64 = 4096u64
+pub const VERIFY_MAX_EXPANDED_TOKENS: u64 = 65536u64
+pub const VERIFY_MAX_TEMPLATE_DEPTH: u64 = 32u64
+
+@derive(Copy, Eq, Show)
+pub struct VerifyResult {
+    pub states_checked: u64
+    pub invariants_passed: u64
+    pub violated: bool
+}
+
+// 1. Chunk record walker termination & forward-progress model.
+// Models a chunk of size `chunk_len` starting at offset `pos = 512` and applying an arbitrary
+// sequence of untrusted `record_size` values (0, <28, misaligned, overflow, valid).
+// `buggy_allow_zero_step` acts as a planted mutant proving the invariant catches non-termination.
+pub fn verify_chunk_walker_step(pos: u64, chunk_len: u64, rec_size: u64, buggy_allow_zero_step: bool) -> Option<u64> {
+    if pos >= chunk_len {
+        return .None
+    }
+    let min_rec: u64 = 28u64
+    if rec_size < min_rec {
+        if buggy_allow_zero_step {
+            return .Some(pos)
+        }
+        return .Some(pos + 4u64)
+    }
+    if rec_size > chunk_len - pos {
+        return .Some(pos + 4u64)
+    }
+    let aligned_step = if (rec_size % 4u64) == 0u64 { rec_size } else { rec_size + (4u64 - (rec_size % 4u64)) }
+    if aligned_step == 0u64 {
+        return .Some(pos + 4u64)
+    }
+    if aligned_step > chunk_len - pos {
+        return .Some(chunk_len)
+    }
+    .Some(pos + aligned_step)
+}
+
+pub fn check_chunk_walker_exhaustive(buggy_allow_zero_step: bool) -> VerifyResult {
+    let chunk_sizes: Vec<u64> = [512u64, 516u64, 540u64, 580u64, 640u64]
+    let rec_sizes: Vec<u64> = [0u64, 1u64, 4u64, 27u64, 28u64, 29u64, 32u64, 100u64, 65536u64, 0xFFFFFFFFu64]
+    let states: u64 = 0u64
+    let passed: u64 = 0u64
+    for clen in chunk_sizes {
+        let p = 512u64
+        loop (pos: u64 = p) {
+            if pos >= clen {
+                break
+            }
+            for rs in rec_sizes {
+                states += 1u64
+                match verify_chunk_walker_step(pos, clen, rs, buggy_allow_zero_step) {
+                    .Some(next_pos) => {
+                        // Invariant: strict monotonic progress and never wrapping below pos.
+                        if next_pos <= pos {
+                            return VerifyResult { states_checked: states, invariants_passed: passed, violated: true }
+                        }
+                        if next_pos > clen + 4u64 {
+                            return VerifyResult { states_checked: states, invariants_passed: passed, violated: true }
+                        }
+                        passed += 1u64
+                    }
+                    .None => {
+                        return VerifyResult { states_checked: states, invariants_passed: passed, violated: true }
+                    }
+                }
+            }
+            continue(pos + 4u64)
+        }
+    }
+    VerifyResult { states_checked: states, invariants_passed: passed, violated: false }
+}
+
+// 2. Cache chain cycle-freedom verifier (exhaustive over ALL directed functional graphs
+// on N=4 nodes where each node points to `None` (0) or any node `1..=4`, i.e., 5^4 = 625 graphs!).
+pub fn follow_chain_bounded(next_table: [u64], start: u64, guard_cycles: bool, max_steps: u64) -> (bool, u64) {
+    let n = next_table.len()
+    let visited: Vec<bool> = Vec.filled<bool>(n, false)
+    loop (curr: u64 = start, steps: u64 = 0u64) {
+        if curr == 0u64 || curr > n {
+            return (true, steps)
+        }
+        let idx = curr - 1u64
+        if guard_cycles && visited[idx] {
+            return (true, steps)
+        }
+        if steps > max_steps {
+            return (false, steps)
+        }
+        visited[idx] = true
+        let nxt = next_table[idx]
+        continue(nxt, steps + 1u64)
+    }
+}
+
+pub fn check_cache_cycles_exhaustive(guard_cycles: bool) -> VerifyResult {
+    let n: u64 = 4u64
+    let states: u64 = 0u64
+    let passed: u64 = 0u64
+    // Enumerate all 5^4 = 625 directed next-pointer assignments.
+    for a in 0u64..5u64 {
+        for b in 0u64..5u64 {
+            for c in 0u64..5u64 {
+                for d in 0u64..5u64 {
+                    let tbl: Vec<u64> = [a, b, c, d]
+                    for start in 1u64..5u64 {
+                        states += 1u64
+                        let (terminated, steps) = follow_chain_bounded(tbl.view_of(), start, guard_cycles, n)
+                        if !terminated || steps > n {
+                            return VerifyResult { states_checked: states, invariants_passed: passed, violated: true }
+                        }
+                        passed += 1u64
+                    }
+                }
+            }
+        }
+    }
+    VerifyResult { states_checked: states, invariants_passed: passed, violated: false }
+}
+
+// 3. Template expansion budget model (CWE-776 Billion Laughs bound check).
+// Simulates a complete k-ary DAG of `levels` depth and `fanout` calls per node,
+// verifying work strictly halts at <= VERIFY_MAX_TEMPLATE_EXPANSIONS and emitted <= VERIFY_MAX_EXPANDED_TOKENS.
+pub fn simulate_dag_budget(levels: u64, fanout: u64, leaf_tokens: u64, enforce_budget: bool) -> (u64, u64, bool) {
+    let expansions: u64 = 0u64
+    let emitted: u64 = 0u64
+    let blocked = false
+    let stack_lvl: Vec<u64> = [0u64]
+    // Hard safety cap solely to prevent the mutant test from running forever.
+    let safety_cap: u64 = VERIFY_MAX_TEMPLATE_EXPANSIONS + 256u64
+    loop {
+        if stack_lvl.len() == 0u64 {
+            break
+        }
+        let lvl = try { stack_lvl.pop()? } catch { std.NotFound { .. } => break }
+        if lvl > VERIFY_MAX_TEMPLATE_DEPTH {
+            blocked = true
+            break
+        }
+        expansions += 1u64
+        if enforce_budget && expansions > VERIFY_MAX_TEMPLATE_EXPANSIONS {
+            blocked = true
+            break
+        }
+        if !enforce_budget && expansions > safety_cap {
+            break
+        }
+        if lvl == levels {
+            emitted += leaf_tokens
+            if enforce_budget && emitted > VERIFY_MAX_EXPANDED_TOKENS {
+                blocked = true
+                break
+            }
+        } else {
+            for _ in 0u64..fanout {
+                stack_lvl.push(lvl + 1u64)
+            }
+        }
+    }
+    (expansions, emitted, blocked)
+}
+
+pub fn check_expansion_budget_model(enforce_budget: bool) -> VerifyResult {
+    let states: u64 = 0u64
+    let passed: u64 = 0u64
+    let cases: Vec<(u64, u64, u64)> = [
+        (7u64, 4u64, 1u64),
+        (7u64, 4u64, 0u64),
+        (1u64, 4u64, 17000u64),
+        (10u64, 3u64, 2u64),
+        (33u64, 1u64, 1u64)
+    ]
+    for (lvl, fan, leaf) in cases {
+        states += 1u64
+        let (exp, tok, blk) = simulate_dag_budget(lvl, fan, leaf, enforce_budget)
+        if !blk || exp > VERIFY_MAX_TEMPLATE_EXPANSIONS + 1u64 || tok > VERIFY_MAX_EXPANDED_TOKENS + leaf {
+            return VerifyResult { states_checked: states, invariants_passed: passed, violated: true }
+        }
+        passed += 1u64
+    }
+    VerifyResult { states_checked: states, invariants_passed: passed, violated: false }
+}

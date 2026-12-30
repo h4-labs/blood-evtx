@@ -1,0 +1,226 @@
+// Minimal-authority CLI for blood-evtx: caps: [.Fs, .Stdio, .Env]
+// Zero .Net, zero .Process, zero allow_ffi.
+
+fn write_stdout_str(s: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let bs = std.bytes.of_str(s)
+    std.sys.Stdio.write_out(bs.view_of())?
+}
+
+fn usage() needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("blood-evtx ${VERSION} - Zero-authority Windows EVTX parser, slack carver, tamper detector & Sigma v2 engine")
+    std.sys.Stdio.eprintln("")
+    std.sys.Stdio.eprintln("Usage:")
+    std.sys.Stdio.eprintln("  blood-evtx info <FILE.evtx> [--format json|summary]")
+    std.sys.Stdio.eprintln("  blood-evtx parse <FILE.evtx> [--format json|jsonl|csv|xml|summary] [--no-slack] [--max-events N]")
+    std.sys.Stdio.eprintln("  blood-evtx carve <FILE.evtx> [--format json|jsonl|summary]")
+    std.sys.Stdio.eprintln("  blood-evtx detect <FILE.evtx> [--rules FILE|DIR] [--format summary|json|sarif|timeline] [--no-slack]")
+    std.sys.Stdio.eprintln("  blood-evtx anomalies <FILE.evtx> [--skew-secs N] [--format json|summary|sarif]")
+    std.sys.Stdio.eprintln("  blood-evtx timeline <FILE.evtx> [--rules FILE|DIR] [--no-slack]")
+    std.sys.Stdio.eprintln("  blood-evtx verify-models")
+    std.sys.Stdio.eprintln("  blood-evtx rules [--format json]")
+    std.sys.Stdio.eprintln("  blood-evtx explain <RULE_ID>")
+    std.sys.Stdio.eprintln("  blood-evtx mcp")
+    std.sys.Stdio.eprintln("  blood-evtx version")
+}
+
+fn load_rules_from_path(path: str) -> Vec<SigmaRule> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let out: Vec<SigmaRule> = []
+    let exists = try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+    if !exists {
+        return out
+    }
+    if path.ends_with(".yml") || path.ends_with(".yaml") {
+        let txt = std.sys.Fs.read_text(path)?
+        match parse_sigma_rule(txt) {
+            .Ok(r) => out.push(r)
+            .Err(_) => {}
+        }
+        return out
+    }
+    let entries = std.sys.Fs.list(path)?
+    for e in entries {
+        let name = e.name
+        if name.ends_with(".yml") || name.ends_with(".yaml") {
+            let full = std.path.join(path, name)
+            let txt = std.sys.Fs.read_text(full)?
+            match parse_sigma_rule(txt) {
+                .Ok(r) => out.push(r)
+                .Err(_) => {}
+            }
+        }
+    }
+    out
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() == 0u64 {
+        usage()
+        return 2u8
+    }
+    let cmd = args[0]
+    if cmd == "version" || cmd == "--version" || cmd == "-V" {
+        let _ = try { write_stdout_str("blood-evtx ${VERSION}\n")? } catch { std.sys.IoError { .. } => return 1u8 }
+        return 0u8
+    }
+    if cmd == "help" || cmd == "--help" || cmd == "-h" {
+        usage()
+        return 0u8
+    }
+    if cmd == "mcp" {
+        let mcp_res = try { run_mcp_server()? } catch {
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("blood-evtx: I/O error in MCP server")
+                1u8
+            }
+            std.Malformed { .. } => {
+                std.sys.Stdio.eprintln("blood-evtx: invalid UTF-8 in MCP input")
+                1u8
+            }
+        }
+        return mcp_res
+    }
+    if cmd == "verify-models" {
+        let r1 = check_chunk_walker_exhaustive(false)
+        let m1 = check_chunk_walker_exhaustive(true)
+        let r2 = check_cache_cycles_exhaustive(true)
+        let m2 = check_cache_cycles_exhaustive(false)
+        let r3 = check_expansion_budget_model(true)
+        let m3 = check_expansion_budget_model(false)
+        let ok = !r1.violated && m1.violated && !r2.violated && m2.violated && !r3.violated && m3.violated
+        let _ = try { write_stdout_str("chunk_walker: ok=${!r1.violated} states=${r1.states_checked} mutant_caught=${m1.violated}\n")? } catch { std.sys.IoError { .. } => return 1u8 }
+        let _ = try { write_stdout_str("cache_cycles: ok=${!r2.violated} states=${r2.states_checked} mutant_caught=${m2.violated}\n")? } catch { std.sys.IoError { .. } => return 1u8 }
+        let _ = try { write_stdout_str("expansion_budget: ok=${!r3.violated} states=${r3.states_checked} mutant_caught=${m3.violated}\n")? } catch { std.sys.IoError { .. } => return 1u8 }
+        return if ok { 0u8 } else { 1u8 }
+    }
+    if cmd == "rules" {
+        let as_json = args.len() >= 3u64 && args[1] == "--format" && args[2] == "json"
+        if as_json {
+            let _ = try { write_stdout_str("${emit_rules_json()}\n")? } catch { std.sys.IoError { .. } => return 1u8 }
+        } else {
+            let docs = builtin_rule_docs()
+            for d in docs {
+                let _ = try { write_stdout_str("${d.rule_id} [${severity_str(d.severity)}] ${d.title}\n")? } catch { std.sys.IoError { .. } => return 1u8 }
+            }
+            let srules = load_builtin_sigma_rules()
+            for s in srules {
+                let _ = try { write_stdout_str("${s.id} [${severity_str(s.level)}] ${s.title}\n")? } catch { std.sys.IoError { .. } => return 1u8 }
+            }
+        }
+        return 0u8
+    }
+    if cmd == "explain" {
+        if args.len() < 2u64 {
+            std.sys.Stdio.eprintln("blood-evtx: explain requires <RULE_ID>")
+            return 2u8
+        }
+        let rid = args[1]
+        match find_rule_doc(rid) {
+            .Some(d) => {
+                let _ = try { write_stdout_str("${d.rule_id} - ${d.title} [${severity_str(d.severity)}]\nCategory: ${d.category}\nDescription: ${d.description}\nRemediation: ${d.remediation}\n")? } catch { std.sys.IoError { .. } => return 1u8 }
+                return 0u8
+            }
+            .None => {}
+        }
+        let srules = load_builtin_sigma_rules()
+        for s in srules {
+            if std.text.eq_ignore_ascii_case(s.id, rid) {
+                let _ = try { write_stdout_str("${s.id} - ${s.title} [${severity_str(s.level)}]\nStatus: ${s.status}\nDescription: ${s.description}\nCondition: ${s.condition}\n")? } catch { std.sys.IoError { .. } => return 1u8 }
+                return 0u8
+            }
+        }
+        std.sys.Stdio.eprintln("blood-evtx: unknown rule '$rid'")
+        return 1u8
+    }
+
+    if cmd != "info" && cmd != "parse" && cmd != "carve" && cmd != "detect" && cmd != "anomalies" && cmd != "timeline" {
+        std.sys.Stdio.eprintln("blood-evtx: unknown command '$cmd'")
+        usage()
+        return 2u8
+    }
+
+    let file_path = ""
+    let fmt = if cmd == "timeline" { "timeline" } else if cmd == "anomalies" { "anomalies" } else if cmd == "detect" { "summary" } else { "json" }
+    let opts = default_options()
+    let rules_path = ""
+    if cmd == "parse" || cmd == "info" { opts.include_xml = false }
+    let idx: u64 = 1u64
+    loop {
+        if idx >= args.len() { break }
+        let a = args[idx].clone()
+        if (a == "--format" || a == "-f") && idx + 1u64 < args.len() {
+            fmt = args[idx + 1u64].clone()
+            idx += 2u64
+        } else if a == "--rules" && idx + 1u64 < args.len() {
+            rules_path = args[idx + 1u64].clone()
+            idx += 2u64
+        } else if a == "--no-slack" {
+            opts.carve_slack = false
+            idx += 1u64
+        } else if a == "--max-events" && idx + 1u64 < args.len() {
+            let mv = try { std.num.parse_u64(args[idx + 1u64])? } catch { std.Malformed { .. } => opts.max_events, std.Overflow { .. } => opts.max_events }
+            opts.max_events = mv
+            idx += 2u64
+        } else if a == "--skew-secs" && idx + 1u64 < args.len() {
+            let sv = try { std.num.parse_u64(args[idx + 1u64])? } catch { std.Malformed { .. } => opts.timestomp_skew_secs, std.Overflow { .. } => opts.timestomp_skew_secs }
+            opts.timestomp_skew_secs = sv
+            idx += 2u64
+        } else if file_path.len() == 0u64 && !a.starts_with("-") {
+            file_path = a.clone()
+            idx += 1u64
+        } else {
+            std.sys.Stdio.eprintln("blood-evtx: unexpected option '$a'")
+            return 2u8
+        }
+    }
+    if file_path.len() == 0u64 {
+        std.sys.Stdio.eprintln("blood-evtx: '$cmd' requires <FILE.evtx>")
+        return 2u8
+    }
+    if fmt == "xml" {
+        opts.include_xml = true
+    }
+    let raw = try { std.sys.Fs.read(file_path)? } catch { std.sys.IoError { .. } => {
+        std.sys.Stdio.eprintln("blood-evtx: failed to read '$file_path'")
+        return 1u8
+    } }
+    let extra_rules: Vec<SigmaRule> = if rules_path.len() > 0u64 {
+        try { load_rules_from_path(rules_path)? } catch {
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("blood-evtx: failed to read rules '$rules_path'")
+                return 1u8
+            }
+            std.Malformed { .. } => {
+                std.sys.Stdio.eprintln("blood-evtx: invalid UTF-8 in rules '$rules_path'")
+                return 1u8
+            }
+        }
+    } else {
+        []
+    }
+    let report = analyze_bytes_with_rules(raw.view_of(), file_path, opts, extra_rules.view_of())
+
+    if cmd == "carve" {
+        let carved: Vec<EvtxEvent> = []
+        for ev in report.events {
+            if ev.provenance == .Slack || ev.provenance == .Recovered {
+                carved.push(ev.clone())
+            }
+        }
+        report.events = carved
+    }
+
+    match render_report(report, fmt) {
+        .Ok(rendered) => {
+            let _ = try { write_stdout_str(rendered)? } catch { std.sys.IoError { .. } => return 1u8 }
+            if rendered.len() > 0u64 && !rendered.ends_with("\n") {
+                let _ = try { write_stdout_str("\n")? } catch { std.sys.IoError { .. } => return 1u8 }
+            }
+            0u8
+        }
+        .Err(e) => {
+            std.sys.Stdio.eprintln("blood-evtx: $e")
+            2u8
+        }
+    }
+}

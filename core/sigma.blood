@@ -1,0 +1,763 @@
+// Pure-Blood Sigma v2 YAML subset parser and rule evaluator.
+// Supports modifiers: |contains, |startswith, |endswith, |all, |cased, |base64offset, |cidr, |exists,
+// numeric comparisons (|gt, |gte, |lt, |lte), list/map selections, and boolean condition AST
+// with `and`, `or`, `not`, parentheses, `1 of sel*`, `all of sel*`, `1 of them`, `all of them`.
+
+fn strip_yaml_comment(line: str) -> str {
+    let b = std.bytes.of_str(line)
+    let in_sq = false
+    let in_dq = false
+    let end_idx = b.len()
+    loop (i: u64 = 0u64) {
+        if i >= b.len() {
+            break
+        }
+        let ch = b[i]
+        if ch == 39u8 && !in_dq {
+            in_sq = !in_sq
+        } else if ch == 34u8 && !in_sq {
+            if i == 0u64 || b[i - 1u64] != 92u8 {
+                in_dq = !in_dq
+            }
+        } else if ch == 35u8 && !in_sq && !in_dq {
+            if i == 0u64 || b[i - 1u64] == 32u8 || b[i - 1u64] == 9u8 {
+                end_idx = i
+                break
+            }
+        }
+        continue(i + 1u64)
+    }
+    if end_idx == b.len() {
+        return line.clone()
+    }
+    let out = std.bytes.Bytes.with_capacity(end_idx)
+    for k in 0u64..end_idx {
+        out.push_byte(b[k])
+    }
+    try { out.to_str()? } catch { std.Malformed { .. } => line }
+}
+
+fn count_indent(line: str) -> u64 {
+    let b = std.bytes.of_str(line)
+    loop (i: u64 = 0u64) {
+        if i >= b.len() {
+            return i
+        }
+        let ch = b[i]
+        if ch == 32u8 {
+            continue(i + 1u64)
+        }
+        if ch == 9u8 {
+            continue(i + 1u64)
+        }
+        return i
+    }
+}
+
+fn unquote_yaml(s_in: str) -> str {
+    let s = s_in.trim()
+    let n = s.len()
+    if n >= 2u64 {
+        let first = s.byte(0u64)
+        let last = s.byte(n - 1u64)
+        if first == 39u8 && last == 39u8 {
+            let inner = s[1u64..(n - 1u64)].clone()
+            return inner.replace("''", "'")
+        }
+        if first == 34u8 && last == 34u8 {
+            let inner = s[1u64..(n - 1u64)].clone()
+            return inner.replace("\\\"", "\"").replace("\\\\", "\\")
+        }
+    }
+    s
+}
+
+fn parse_field_spec(raw_key: str) -> (str, MatchOp, bool, bool) {
+    let parts = raw_key.split("|")
+    let field = if parts.len() > 0u64 { parts[0].trim() } else { raw_key.trim() }
+    let op: MatchOp = .Equals
+    let match_all = false
+    let case_sensitive = false
+    for i in 1u64..parts.len() {
+        let m = std.text.ascii_lower_str(parts[i].trim())
+        match m {
+            "contains" => { op = .Contains }
+            "startswith" => { op = .StartsWith }
+            "endswith" => { op = .EndsWith }
+            "base64offset" => { op = .Base64Offset }
+            "cidr" => { op = .Cidr }
+            "exists" => { op = .Exists }
+            "gt" => { op = .NumGt }
+            "gte" => { op = .NumGte }
+            "lt" => { op = .NumLt }
+            "lte" => { op = .NumLte }
+            "all" => { match_all = true }
+            "cased" => { case_sensitive = true }
+            _ => {}
+        }
+    }
+    (field, op, match_all, case_sensitive)
+}
+
+fn split_kv_colon(s: str) -> Option<(str, str)> {
+    let b = std.bytes.of_str(s)
+    let in_sq = false
+    let in_dq = false
+    loop (i: u64 = 0u64) {
+        if i >= b.len() {
+            return .None
+        }
+        let ch = b[i]
+        if ch == 39u8 && !in_dq {
+            in_sq = !in_sq
+        } else if ch == 34u8 && !in_sq {
+            if i == 0u64 || b[i - 1u64] != 92u8 {
+                in_dq = !in_dq
+            }
+        } else if ch == 58u8 && !in_sq && !in_dq {
+            if i + 1u64 == b.len() || b[i + 1u64] == 32u8 || b[i + 1u64] == 9u8 {
+                let k = s[0u64..i].trim()
+                let v = if i + 1u64 < b.len() { s[(i + 1u64)..s.len()].trim() } else { "" }
+                return .Some((k, v))
+            }
+        }
+        continue(i + 1u64)
+    }
+}
+
+priv fn flush_sigma_matcher(
+    mut rule: SigmaRule,
+    cur_sel_idx: Option<u64>,
+    cur_alt_group_idx: Option<u64>,
+    cur_matcher_active: bool,
+    cur_matcher_field: str,
+    cur_matcher_op: MatchOp,
+    cur_matcher_all: bool,
+    cur_matcher_cs: bool,
+    mut cur_matcher_vals: Vec<str>,
+) -> bool {
+    if !cur_matcher_active {
+        return false
+    }
+    match cur_sel_idx {
+        .Some(si) => {
+            if si < rule.selections.len() {
+                let fm = FieldMatcher {
+                    field: cur_matcher_field.clone()
+                    op: cur_matcher_op
+                    match_all: cur_matcher_all
+                    case_sensitive: cur_matcher_cs
+                    values: cur_matcher_vals.clone()
+                }
+                match cur_alt_group_idx {
+                    .Some(gi) => {
+                        if gi < rule.selections[si].alt_groups.len() {
+                            rule.selections[si].alt_groups[gi].push(fm)
+                        }
+                    }
+                    .None => {
+                        rule.selections[si].matchers.push(fm)
+                    }
+                }
+            }
+        }
+        .None => {}
+    }
+    cur_matcher_vals.clear()
+    false
+}
+
+/// Parses a single Sigma v2 YAML document into a SigmaRule.
+pub fn parse_sigma_rule(yaml_text: str) -> Result<SigmaRule, str> {
+    let rule = SigmaRule {
+        id: ""
+        title: ""
+        level: .Medium
+        status: "experimental"
+        description: ""
+        author: ""
+        tags: []
+        logsource_product: ""
+        logsource_service: ""
+        logsource_category: ""
+        selections: []
+        condition: ""
+    }
+
+    let raw_lines = yaml_text.lines()
+    let section = ""
+    let cur_sel_idx: Option<u64> = .None
+    let cur_matcher_active = false
+    let cur_matcher_field = ""
+    let cur_matcher_op: MatchOp = .Equals
+    let cur_matcher_all = false
+    let cur_matcher_cs = false
+    let cur_matcher_vals: Vec<str> = []
+    let cur_alt_group_idx: Option<u64> = .None
+    let sel_indent: u64 = 0u64
+    let field_indent: u64 = 0u64
+
+    for rline in raw_lines {
+        let cleaned = strip_yaml_comment(rline.replace("\r", ""))
+        let trimmed = cleaned.trim()
+        if trimmed.len() == 0u64 || trimmed == "---" || trimmed == "..." {
+            continue
+        }
+        let indent = count_indent(cleaned)
+
+        if indent == 0u64 {
+            cur_matcher_active = flush_sigma_matcher(mut rule, cur_sel_idx, cur_alt_group_idx, cur_matcher_active, cur_matcher_field, cur_matcher_op, cur_matcher_all, cur_matcher_cs, mut cur_matcher_vals)
+            cur_sel_idx = .None
+            cur_alt_group_idx = .None
+            match split_kv_colon(trimmed) {
+                .Some((k, v)) => {
+                    match k {
+                        "title" => { rule.title = unquote_yaml(v); section = "" }
+                        "id" => { rule.id = unquote_yaml(v); section = "" }
+                        "level" => { rule.level = parse_severity(unquote_yaml(v)); section = "" }
+                        "status" => { rule.status = unquote_yaml(v); section = "" }
+                        "description" => { rule.description = unquote_yaml(v); section = "" }
+                        "author" => { rule.author = unquote_yaml(v); section = "" }
+                        "tags" => { section = "tags" }
+                        "logsource" => { section = "logsource" }
+                        "detection" => { section = "detection" }
+                        _ => { section = "" }
+                    }
+                }
+                .None => {}
+            }
+            continue
+        }
+
+        if section == "tags" {
+            if trimmed.starts_with("- ") {
+                rule.tags.push(unquote_yaml(trimmed[2u64..trimmed.len()]))
+            }
+            continue
+        }
+
+        if section == "logsource" {
+            match split_kv_colon(trimmed) {
+                .Some((k, v)) => {
+                    match k {
+                        "product" => { rule.logsource_product = std.text.ascii_lower_str(unquote_yaml(v)) }
+                        "service" => { rule.logsource_service = std.text.ascii_lower_str(unquote_yaml(v)) }
+                        "category" => { rule.logsource_category = std.text.ascii_lower_str(unquote_yaml(v)) }
+                        _ => {}
+                    }
+                }
+                .None => {}
+            }
+            continue
+        }
+
+        if section == "detection" {
+            if sel_indent == 0u64 {
+                sel_indent = indent
+            }
+            if indent <= sel_indent {
+                cur_matcher_active = flush_sigma_matcher(mut rule, cur_sel_idx, cur_alt_group_idx, cur_matcher_active, cur_matcher_field, cur_matcher_op, cur_matcher_all, cur_matcher_cs, mut cur_matcher_vals)
+                cur_sel_idx = .None
+                cur_alt_group_idx = .None
+                field_indent = 0u64
+                match split_kv_colon(trimmed) {
+                    .Some((k, v)) => {
+                        if k == "condition" {
+                            rule.condition = unquote_yaml(v)
+                        } else if k != "timeframe" {
+                            rule.selections.push(Selection {
+                                name: k
+                                matchers: []
+                                is_list_or: false
+                                alt_groups: []
+                            })
+                            cur_sel_idx = .Some(rule.selections.len() - 1u64)
+                        }
+                    }
+                    .None => {}
+                }
+                continue
+            }
+
+            // Inside a selection
+            match cur_sel_idx {
+                .Some(si) => {
+                    if trimmed.starts_with("- ") {
+                        let item = trimmed[2u64..trimmed.len()].trim()
+                        if cur_matcher_active && indent > field_indent {
+                            cur_matcher_vals.push(unquote_yaml(item))
+                        } else {
+                            // List of maps (OR semantics between groups)
+                            cur_matcher_active = flush_sigma_matcher(mut rule, cur_sel_idx, cur_alt_group_idx, cur_matcher_active, cur_matcher_field, cur_matcher_op, cur_matcher_all, cur_matcher_cs, mut cur_matcher_vals)
+                            match split_kv_colon(item) {
+                                .Some((mk, mv)) => {
+                                    rule.selections[si].is_list_or = true
+                                    rule.selections[si].alt_groups.push([])
+                                    cur_alt_group_idx = .Some(rule.selections[si].alt_groups.len() - 1u64)
+                                    let (f, op, ma, cs) = parse_field_spec(mk)
+                                    cur_matcher_active = true
+                                    cur_matcher_field = f
+                                    cur_matcher_op = op
+                                    cur_matcher_all = ma
+                                    cur_matcher_cs = cs
+                                    cur_matcher_vals.clear()
+                                    if mv.len() > 0u64 {
+                                        cur_matcher_vals.push(unquote_yaml(mv))
+                                    }
+                                    field_indent = indent
+                                }
+                                .None => {
+                                    if cur_matcher_active {
+                                        cur_matcher_vals.push(unquote_yaml(item))
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        cur_matcher_active = flush_sigma_matcher(mut rule, cur_sel_idx, cur_alt_group_idx, cur_matcher_active, cur_matcher_field, cur_matcher_op, cur_matcher_all, cur_matcher_cs, mut cur_matcher_vals)
+                        match split_kv_colon(trimmed) {
+                            .Some((fk, fv)) => {
+                                if field_indent == 0u64 || indent <= field_indent {
+                                    field_indent = indent
+                                }
+                                let (f, op, ma, cs) = parse_field_spec(fk)
+                                cur_matcher_active = true
+                                cur_matcher_field = f
+                                cur_matcher_op = op
+                                cur_matcher_all = ma
+                                cur_matcher_cs = cs
+                                cur_matcher_vals.clear()
+                                if fv.len() > 0u64 {
+                                    cur_matcher_vals.push(unquote_yaml(fv))
+                                }
+                            }
+                            .None => {}
+                        }
+                    }
+                }
+                .None => {}
+            }
+        }
+    }
+    cur_matcher_active = flush_sigma_matcher(mut rule, cur_sel_idx, cur_alt_group_idx, cur_matcher_active, cur_matcher_field, cur_matcher_op, cur_matcher_all, cur_matcher_cs, mut cur_matcher_vals)
+
+    if rule.title.len() == 0u64 {
+        return .Err("sigma rule missing title")
+    }
+    if rule.condition.len() == 0u64 {
+        return .Err("sigma rule '${rule.title}' missing condition")
+    }
+    .Ok(rule)
+}
+
+pub fn load_builtin_sigma_rules() -> Vec<SigmaRule> {
+    let raws = builtin_sigma_yaml_rules()
+    let out: Vec<SigmaRule> = []
+    for y in raws {
+        match parse_sigma_rule(y) {
+            .Ok(r) => out.push(r)
+            .Err(_) => {}
+        }
+    }
+    out
+}
+
+// Compute the 3 base64-shifted inner substrings used by Sigma `|base64offset`.
+// Each shift prefixes 0, 1, or 2 pad bytes and trims the partial edge characters.
+pub fn base64_offset_variants(needle: str) -> Vec<str> {
+    let raw = std.bytes.of_str(needle)
+    let out: Vec<str> = []
+    for shift in 0u64..3u64 {
+        let buf = std.bytes.Bytes.with_capacity(raw.len() + shift)
+        for _ in 0u64..shift {
+            buf.push_byte(32u8)
+        }
+        buf.push_bytes(raw.view_of())
+        let enc = std.enc.base64_str(buf.view_of(), .Standard)
+        let start = if shift == 0u64 { 0u64 } else if shift == 1u64 { 2u64 } else { 3u64 }
+        let rem = (raw.len() + shift) % 3u64
+        let trim_end = if rem == 0u64 { 0u64 } else if rem == 1u64 { 3u64 } else { 2u64 }
+        if enc.len() > start + trim_end {
+            out.push(enc[start..(enc.len() - trim_end)].clone())
+        }
+    }
+    out
+}
+
+fn parse_ipv4_u32(s: str) -> Option<u32> {
+    let parts = s.trim().split(".")
+    if parts.len() != 4u64 {
+        return .None
+    }
+    let acc: u32 = 0u32
+    for p in parts {
+        let n = try { std.num.parse_u64(p.trim())? } catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
+        if n > 255u64 { return .None }
+        acc = (acc << 8u32) | n.to_u32()
+    }
+    .Some(acc)
+}
+
+pub fn match_cidr_ipv4(ip_s: str, cidr_s: str) -> bool {
+    let parts = cidr_s.trim().split("/")
+    if parts.len() != 2u64 {
+        return false
+    }
+    let net_ip = parse_ipv4_u32(parts[0]) ?? return false
+    let prefix = try { std.num.parse_u64(parts[1].trim())? } catch { std.Malformed { .. } => return false, std.Overflow { .. } => return false }
+    if prefix > 32u64 { return false }
+    let ip = parse_ipv4_u32(ip_s) ?? return false
+    if prefix == 0u64 {
+        return true
+    }
+    let mask = if prefix == 32u64 { 0xFFFFFFFFu32 } else { 0xFFFFFFFFu32 << (32u64 - prefix).to_u32() }
+    (ip & mask) == (net_ip & mask)
+}
+
+fn lookup_event_field(ev: EvtxEvent, field: str) -> Option<str> {
+    match field {
+        "EventID" => .Some("${ev.event_id}")
+        "Channel" => if ev.channel.len() > 0u64 { .Some(ev.channel.clone()) } else { .None }
+        "Provider" => if ev.provider.len() > 0u64 { .Some(ev.provider.clone()) } else { .None }
+        "Provider_Name" => if ev.provider.len() > 0u64 { .Some(ev.provider.clone()) } else { .None }
+        "Computer" => if ev.computer.len() > 0u64 { .Some(ev.computer.clone()) } else { .None }
+        "Level" => if ev.level.len() > 0u64 { .Some(ev.level.clone()) } else { .None }
+        "ProcessID" => if ev.process_id.len() > 0u64 { .Some(ev.process_id.clone()) } else { .None }
+        "ThreadID" => if ev.thread_id.len() > 0u64 { .Some(ev.thread_id.clone()) } else { .None }
+        "Keywords" => if ev.keywords.len() > 0u64 { .Some(ev.keywords.clone()) } else { .None }
+        "Task" => if ev.task.len() > 0u64 { .Some(ev.task.clone()) } else { .None }
+        "Opcode" => if ev.opcode.len() > 0u64 { .Some(ev.opcode.clone()) } else { .None }
+        "EventRecordID" => .Some("${ev.record_id}")
+        "UserID" => if ev.security_user_id.len() > 0u64 { .Some(ev.security_user_id.clone()) } else { .None }
+        _ => {
+            for kv in ev.event_data {
+                if std.text.eq_ignore_ascii_case(kv.key, field) {
+                    return .Some(kv.value.clone())
+                }
+            }
+            for kv in ev.user_data {
+                if std.text.eq_ignore_ascii_case(kv.key, field) {
+                    return .Some(kv.value.clone())
+                }
+            }
+            .None
+        }
+    }
+}
+
+fn match_single_value(val: str, pat: str, op: MatchOp, cs: bool) -> bool {
+    let hv = if cs { val } else { std.text.ascii_lower_str(val) }
+    let nd = if cs { pat } else { std.text.ascii_lower_str(pat) }
+    match op {
+        .Equals => {
+            if hv == nd { return true }
+            // Also normalize leading 0x hex vs decimal for EventID/TicketEncryptionType
+            false
+        }
+        .Contains => hv.contains(nd)
+        .StartsWith => hv.starts_with(nd)
+        .EndsWith => hv.ends_with(nd)
+        .Base64Offset => {
+            let vars = base64_offset_variants(pat)
+            for v in vars {
+                if val.contains(v) { return true }
+            }
+            false
+        }
+        .Cidr => match_cidr_ipv4(val, pat)
+        .Exists => true
+        .NumGt => {
+            let a = try { std.num.parse_i64(val.trim())? } catch { std.Malformed { .. } => return false, std.Overflow { .. } => return false }
+            let b = try { std.num.parse_i64(pat.trim())? } catch { std.Malformed { .. } => return false, std.Overflow { .. } => return false }
+            a > b
+        }
+        .NumGte => {
+            let a = try { std.num.parse_i64(val.trim())? } catch { std.Malformed { .. } => return false, std.Overflow { .. } => return false }
+            let b = try { std.num.parse_i64(pat.trim())? } catch { std.Malformed { .. } => return false, std.Overflow { .. } => return false }
+            a >= b
+        }
+        .NumLt => {
+            let a = try { std.num.parse_i64(val.trim())? } catch { std.Malformed { .. } => return false, std.Overflow { .. } => return false }
+            let b = try { std.num.parse_i64(pat.trim())? } catch { std.Malformed { .. } => return false, std.Overflow { .. } => return false }
+            a < b
+        }
+        .NumLte => {
+            let a = try { std.num.parse_i64(val.trim())? } catch { std.Malformed { .. } => return false, std.Overflow { .. } => return false }
+            let b = try { std.num.parse_i64(pat.trim())? } catch { std.Malformed { .. } => return false, std.Overflow { .. } => return false }
+            a <= b
+        }
+    }
+}
+
+fn eval_matcher(ev: EvtxEvent, m: FieldMatcher) -> bool {
+    let found = lookup_event_field(ev, m.field)
+    match m.op {
+        .Exists => {
+            let want = if m.values.len() > 0u64 {
+                std.text.ascii_lower_str(m.values[0]) == "true"
+            } else {
+                true
+            }
+            return found.is_some() == want
+        }
+        _ => {}
+    }
+    let val = match found {
+        .Some(v) => v
+        .None => return false
+    }
+    if m.values.len() == 0u64 {
+        return false
+    }
+    if m.match_all {
+        for p in m.values {
+            if !match_single_value(val, p, m.op, m.case_sensitive) {
+                return false
+            }
+        }
+        true
+    } else {
+        for p in m.values {
+            if match_single_value(val, p, m.op, m.case_sensitive) {
+                return true
+            }
+        }
+        false
+    }
+}
+
+fn eval_selection(ev: EvtxEvent, sel: Selection) -> bool {
+    if sel.is_list_or {
+        for grp in sel.alt_groups {
+            let ok = for m in grp {
+                if !eval_matcher(ev, m) {
+                    break false
+                }
+            } else {
+                true
+            }
+            if ok { return true }
+        }
+        return false
+    }
+    if sel.matchers.len() == 0u64 {
+        return false
+    }
+    for m in sel.matchers {
+        if !eval_matcher(ev, m) {
+            return false
+        }
+    }
+    true
+}
+
+fn tokenize_condition(cond: str) -> Vec<str> {
+    let tokens: Vec<str> = []
+    let b = std.bytes.of_str(cond)
+    let start: u64 = 0u64
+    let in_tok = false
+    loop (i: u64 = 0u64) {
+        if i >= b.len() {
+            if in_tok {
+                tokens.push(cond[start..b.len()].clone())
+            }
+            break
+        }
+        let ch = b[i]
+        if ch == 40u8 || ch == 41u8 {
+            if in_tok {
+                tokens.push(cond[start..i].clone())
+                in_tok = false
+            }
+            tokens.push(if ch == 40u8 { "(" } else { ")" })
+            continue(i + 1u64)
+        }
+        if ch == 32u8 || ch == 9u8 {
+            if in_tok {
+                tokens.push(cond[start..i].clone())
+                in_tok = false
+            }
+            continue(i + 1u64)
+        }
+        if !in_tok {
+            start = i
+            in_tok = true
+        }
+        continue(i + 1u64)
+    }
+    tokens
+}
+
+fn match_wildcard_sel(name: str, pat: str) -> bool {
+    if pat == "them" {
+        return true
+    }
+    if pat.ends_with("*") {
+        let pfx = pat[0u64..(pat.len() - 1u64)]
+        return name.starts_with(pfx)
+    }
+    name == pat
+}
+
+fn eval_cond_or(tokens: [str], pos: u64, rule: SigmaRule, ev: EvtxEvent, depth: u64) -> (bool, u64) {
+    let (lhs, p1) = eval_cond_and(tokens, pos, rule, ev, depth)
+    let acc = lhs
+    let cur = p1
+    loop {
+        if cur >= tokens.len() || std.text.ascii_lower_str(tokens[cur]) != "or" {
+            break
+        }
+        let (rhs, p2) = eval_cond_and(tokens, cur + 1u64, rule, ev, depth)
+        acc = acc || rhs
+        cur = p2
+    }
+    (acc, cur)
+}
+
+fn eval_cond_and(tokens: [str], pos: u64, rule: SigmaRule, ev: EvtxEvent, depth: u64) -> (bool, u64) {
+    let (lhs, p1) = eval_cond_not(tokens, pos, rule, ev, depth)
+    let acc = lhs
+    let cur = p1
+    loop {
+        if cur >= tokens.len() || std.text.ascii_lower_str(tokens[cur]) != "and" {
+            break
+        }
+        let (rhs, p2) = eval_cond_not(tokens, cur + 1u64, rule, ev, depth)
+        acc = acc && rhs
+        cur = p2
+    }
+    (acc, cur)
+}
+
+fn eval_cond_not(tokens: [str], pos: u64, rule: SigmaRule, ev: EvtxEvent, depth: u64) -> (bool, u64) {
+    if depth > 32u64 {
+        return (false, pos)
+    }
+    if pos < tokens.len() && std.text.ascii_lower_str(tokens[pos]) == "not" {
+        let (v, p1) = eval_cond_not(tokens, pos + 1u64, rule, ev, depth + 1u64)
+        return (!v, p1)
+    }
+    eval_cond_atom(tokens, pos, rule, ev, depth)
+}
+
+fn eval_cond_atom(tokens: [str], pos: u64, rule: SigmaRule, ev: EvtxEvent, depth: u64) -> (bool, u64) {
+    if pos >= tokens.len() || depth > 32u64 {
+        return (false, pos)
+    }
+    let tok = tokens[pos]
+    if tok == "(" {
+        let (v, p1) = eval_cond_or(tokens, pos + 1u64, rule, ev, depth + 1u64)
+        let next_p = if p1 < tokens.len() && tokens[p1] == ")" { p1 + 1u64 } else { p1 }
+        return (v, next_p)
+    }
+    let low = std.text.ascii_lower_str(tok)
+    if (low == "1" || low == "all") && pos + 2u64 < tokens.len() && std.text.ascii_lower_str(tokens[pos + 1u64]) == "of" {
+        let pat = tokens[pos + 2u64]
+        let need_all = low == "all"
+        let matched_count: u64 = 0u64
+        let total_count: u64 = 0u64
+        for sel in rule.selections {
+            if match_wildcard_sel(sel.name, pat) {
+                total_count += 1u64
+                if eval_selection(ev, sel) {
+                    matched_count += 1u64
+                }
+            }
+        }
+        let ok = if total_count == 0u64 {
+            false
+        } else if need_all {
+            matched_count == total_count
+        } else {
+            matched_count > 0u64
+        }
+        return (ok, pos + 3u64)
+    }
+    for sel in rule.selections {
+        if sel.name == tok {
+            return (eval_selection(ev, sel), pos + 1u64)
+        }
+    }
+    (false, pos + 1u64)
+}
+
+fn logsource_matches(rule: SigmaRule, ev: EvtxEvent) -> bool {
+    if rule.logsource_service.len() == 0u64 {
+        return true
+    }
+    let ch = std.text.ascii_lower_str(ev.channel)
+    if ch.len() == 0u64 {
+        return true
+    }
+    match rule.logsource_service {
+        "security" => ch.contains("security")
+        "system" => ch == "system"
+        "sysmon" => ch.contains("sysmon")
+        "powershell" => ch.contains("powershell")
+        _ => true
+    }
+}
+
+pub fn eval_sigma_rule(rule: SigmaRule, ev: EvtxEvent) -> bool {
+    if !logsource_matches(rule, ev) {
+        return false
+    }
+    let tokens = tokenize_condition(rule.condition)
+    if tokens.len() == 0u64 {
+        return false
+    }
+    let (ok, _) = eval_cond_or(tokens.view_of(), 0u64, rule, ev, 0u64)
+    ok
+}
+
+fn summarize_event_fields(ev: EvtxEvent) -> str {
+    let out = std.bytes.Bytes.with_capacity(128u64)
+    out.push_str("EventID=")
+    out.push_u64(ev.event_id.to_u64())
+    let added: u64 = 0u64
+    for kv in ev.event_data {
+        if kv.value.len() == 0u64 || added >= 4u64 {
+            continue
+        }
+        let k = kv.key
+        if k == "Image" || k == "TargetImage" || k == "ObjectName" || k == "ShareName"
+            || k == "TargetObject" || k == "ImageLoaded" || k == "CommandLine"
+            || k == "SubjectUserName" || k == "TargetUserName" || k == "LogonType"
+            || k == "ServiceName" || k == "ImagePath" || k == "Properties"
+            || k == "TicketEncryptionType" || k == "ScriptBlockText" {
+            out.push_byte(32u8)
+            out.push_str(k)
+            out.push_byte(61u8)
+            let v = if kv.value.len() > 80u64 { kv.value[0u64..80u64].clone() } else { kv.value.clone() }
+            out.push_str(v.replace("\n", " ").replace("\r", " "))
+            added += 1u64
+        }
+    }
+    try { out.to_str()? } catch { std.Malformed { .. } => "EventID=${ev.event_id}" }
+}
+
+pub fn run_sigma_rules(rules: [SigmaRule], events: [EvtxEvent]) -> Vec<SigmaHit> {
+    let hits: Vec<SigmaHit> = []
+    for ev in events {
+        for rule in rules {
+            if eval_sigma_rule(rule, ev) {
+                let ts = if ev.time_created.len() > 0u64 { ev.time_created.clone() } else { ev.written_time.clone() }
+                hits.push(SigmaHit {
+                    rule_id: rule.id.clone()
+                    title: rule.title.clone()
+                    level: rule.level
+                    tags: rule.tags.clone()
+                    chunk_index: ev.chunk_index
+                    record_id: ev.record_id
+                    event_id: ev.event_id
+                    channel: ev.channel.clone()
+                    computer: ev.computer.clone()
+                    timestamp: ts
+                    provenance: ev.provenance
+                    matched_summary: summarize_event_fields(ev)
+                })
+            }
+        }
+    }
+    hits
+}

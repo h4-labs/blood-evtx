@@ -1,0 +1,89 @@
+// Pure-Blood IEEE 802.3 CRC32 (polynomial 0xEDB88320, reflected).
+// Used to verify EVTX file headers (bytes 0..120) and chunk headers/event data.
+
+pub fn crc32_init() -> u32 {
+    0xFFFFFFFFu32
+}
+
+pub fn crc32_update_byte(crc: u32, b: u8) -> u32 {
+    let c: u32 = crc ^ b.to_u32()
+    loop (i: u64 = 0u64, acc: u32 = c) {
+        if i >= 8u64 {
+            return acc
+        }
+        let next = if (acc & 1u32) != 0u32 {
+            (acc >> 1u32) ^ 0xEDB88320u32
+        } else {
+            acc >> 1u32
+        }
+        continue(i + 1u64, next)
+    }
+}
+
+pub fn crc32_table() -> Vec<u32> {
+    let tbl: Vec<u32> = Vec.with_capacity<u32>(256u64)
+    for n in 0u64..256u64 {
+        let c: u32 = n.to_u32()
+        loop (k: u64 = 0u64, acc: u32 = c) {
+            if k >= 8u64 {
+                tbl.push(acc)
+                break
+            }
+            let next = if (acc & 1u32) != 0u32 {
+                (acc >> 1u32) ^ 0xEDB88320u32
+            } else {
+                acc >> 1u32
+            }
+            continue(k + 1u64, next)
+        }
+    }
+    tbl
+}
+
+pub fn crc32_update_with_table(tbl: [u32], crc: u32, data: [u8], start: u64, end_pos: u64) -> u32 {
+    let limit = if end_pos <= data.len() { end_pos } else { data.len() }
+    if start >= limit {
+        return crc
+    }
+    let acc: u32 = crc
+    for i in start..limit {
+        let idx = ((acc ^ data[i].to_u32()) & 0xFFu32).to_u64()
+        acc = tbl[idx] ^ (acc >> 8u32)
+    }
+    acc
+}
+
+pub fn crc32_finish(crc: u32) -> u32 {
+    crc ^ 0xFFFFFFFFu32
+}
+
+pub fn crc32_range(data: [u8], start: u64, end_pos: u64) -> u32 {
+    let tbl = crc32_table()
+    let c = crc32_update_with_table(tbl.view_of(), crc32_init(), data, start, end_pos)
+    crc32_finish(c)
+}
+
+pub fn crc32_bytes(data: [u8]) -> u32 {
+    crc32_range(data, 0u64, data.len())
+}
+
+// EVTX chunk header checksum covers bytes [0..120) and [128..512), skipping stored checksums at [120..128).
+pub fn evtx_chunk_header_crc32(tbl: [u32], chunk: [u8]) -> u32 {
+    if chunk.len() < 512u64 {
+        return 0u32
+    }
+    let c = crc32_init()
+    let c1 = crc32_update_with_table(tbl, c, chunk, 0u64, 120u64)
+    let c2 = crc32_update_with_table(tbl, c1, chunk, 128u64, 512u64)
+    crc32_finish(c2)
+}
+
+// EVTX chunk events checksum covers bytes [512..free_space_offset).
+pub fn evtx_chunk_events_crc32(tbl: [u32], chunk: [u8], free_space_offset: u64) -> u32 {
+    if free_space_offset <= 512u64 {
+        return crc32_finish(crc32_init())
+    }
+    let limit = if free_space_offset <= chunk.len() { free_space_offset } else { chunk.len() }
+    let c = crc32_update_with_table(tbl, crc32_init(), chunk, 512u64, limit)
+    crc32_finish(c)
+}

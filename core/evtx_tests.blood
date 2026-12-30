@@ -1,0 +1,278 @@
+// Unit, formal invariant, mutant-kill, and seeded property tests for blood_evtx_core (test_caps: []).
+
+test "crc32 check vector 123456789" {
+    let data = std.bytes.of_str("123456789")
+    let got = crc32_bytes(data.view_of())
+    assert got == 0xCBF43926u32
+}
+
+test "filetime exact 100ns formatting and round trip" {
+    assert format_filetime_iso(0u64) == "1601-01-01T00:00:00.0000000Z"
+    assert format_filetime_iso(116444736000000000u64) == "1970-01-01T00:00:00.0000000Z"
+    let sample_ft: u64 = 134431234561234567u64
+    let iso = format_filetime_iso(sample_ft)
+    assert iso.ends_with(".1234567Z")
+    match parse_iso_to_filetime(iso) {
+        .Some(rt) => assert rt == sample_ft
+        .None => assert false
+    }
+}
+
+test "guid braced uppercase and sid decode" {
+    let g: [u8; 16] = [
+        0x33u8, 0x22u8, 0x11u8, 0x00u8,
+        0x55u8, 0x44u8,
+        0x77u8, 0x66u8,
+        0x88u8, 0x99u8,
+        0xAAu8, 0xBBu8, 0xCCu8, 0xDDu8, 0xEEu8, 0xFFu8
+    ]
+    match format_guid_braced(g, 0u64) {
+        .Some(s) => assert s == "{00112233-4455-6677-8899-AABBCCDDEEFF}"
+        .None => assert false
+    }
+    // S-1-5-18 (Local System)
+    let sid_b: [u8; 12] = [
+        0x01u8, 0x01u8,
+        0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x05u8,
+        0x12u8, 0x00u8, 0x00u8, 0x00u8
+    ]
+    match decode_sid(sid_b, 0u64) {
+        .Some((s, sz)) => {
+            assert s == "S-1-5-18"
+            assert sz == 12u64
+        }
+        .None => assert false
+    }
+}
+
+test "win1252 and utf16le surrogate safety" {
+    let w: [u8; 2] = [0x80u8, 0x99u8]
+    match decode_win1252(w, 0u64, 2u64) {
+        .Some(s) => assert s == "€™"
+        .None => assert false
+    }
+    // Lone high surrogate (0xD800) must become U+FFFD, never trap or produce invalid UTF-8
+    let lone: [u8; 4] = [0x00u8, 0xD8u8, 0x41u8, 0x00u8]
+    match decode_utf16le_chars(lone, 0u64, 2u64) {
+        .Some(s) => assert s == "\u{FFFD}A"
+        .None => assert false
+    }
+}
+
+test "formal chunk walker invariant and mutant kill" {
+    let ok = check_chunk_walker_exhaustive(false)
+    assert !ok.violated
+    assert ok.states_checked > 0u64
+    let mut_res = check_chunk_walker_exhaustive(true)
+    assert mut_res.violated
+}
+
+test "formal cache cycle freedom over all 625 4-node graphs and mutant kill" {
+    let ok = check_cache_cycles_exhaustive(true)
+    assert !ok.violated
+    assert ok.states_checked == 2500u64
+    let mut_res = check_cache_cycles_exhaustive(false)
+    assert mut_res.violated
+}
+
+test "formal expansion budget model and mutant kill" {
+    let ok = check_expansion_budget_model(true)
+    assert !ok.violated
+    assert ok.invariants_passed == 5u64
+    let mut_res = check_expansion_budget_model(false)
+    assert mut_res.violated
+}
+
+test "all 18 builtin sigma rules parse cleanly" {
+    let rules = load_builtin_sigma_rules()
+    assert rules.len() == 18u64
+}
+
+test "sigma base64offset cidr and boolean conditions" {
+    let vars = base64_offset_variants("IEX ")
+    assert vars.len() == 3u64
+    assert match_cidr_ipv4("10.20.30.40", "10.20.0.0/16")
+    assert !match_cidr_ipv4("10.21.0.1", "10.20.0.0/16")
+    assert match_cidr_ipv4("192.168.1.5", "192.168.1.5/32")
+    assert !match_cidr_ipv4("999.0.0.1", "0.0.0.0/0")
+    assert match_cidr_ipv4("1.2.3.4", "0.0.0.0/0")
+
+    let y = """
+        title: Test Combo
+        id: test-combo-1
+        level: high
+        logsource:
+          product: windows
+        detection:
+          sel_a:
+            EventID: 4104
+            ScriptBlockText|contains|all:
+              - FromBase64String
+              - IEX
+          sel_b:
+            SourceIp|cidr: 10.0.0.0/8
+          filter_ok:
+            Computer|endswith: .corp.local
+          condition: (sel_a or sel_b) and not filter_ok
+        """
+    match parse_sigma_rule(y) {
+        .Ok(r) => {
+            let ev1 = EvtxEvent {
+                chunk_index: 0u64, file_offset: 0u64, record_id: 1u64,
+                written_filetime: 0u64, written_time: "", provenance: .Allocated,
+                event_id: 4104u32, event_id_qualifiers: "", level: "3", channel: "PowerShell",
+                provider: "", computer: "host1.evil.test", time_created: "", time_created_filetime: 0u64,
+                process_id: "", thread_id: "", keywords: "", task: "", opcode: "", security_user_id: "",
+                event_data: [KeyValue { key: "ScriptBlockText", value: "iex ([Convert]::FromBase64String('abc'))" }],
+                user_data: [], xml: ""
+            }
+            assert eval_sigma_rule(r, ev1)
+            ev1.computer = "host1.corp.local"
+            assert !eval_sigma_rule(r, ev1)
+        }
+        .Err(_) => assert false
+    }
+}
+
+test "csv formula injection neutralization cwe-1236" {
+    assert csv_safe_cell("=cmd|'/C calc'!A0") == "\"'=cmd|'/C calc'!A0\""
+    assert csv_safe_cell("  +1+1") == "\"'  +1+1\""
+    assert csv_safe_cell("@SUM(A1)") == "\"'@SUM(A1)\""
+    assert csv_safe_cell("hello \"world\"") == "\"hello \"\"world\"\"\""
+    assert csv_safe_cell("normal text") == "\"normal text\""
+}
+
+fn put_u16_le_vec(mut b: Vec<u8>, off: u64, v: u16) {
+    b[off] = (v & 0xFFu16).to_u8()
+    b[off + 1u64] = ((v >> 8u16) & 0xFFu16).to_u8()
+}
+
+fn put_u32_le_vec(mut b: Vec<u8>, off: u64, v: u32) {
+    b[off] = (v & 0xFFu32).to_u8()
+    b[off + 1u64] = ((v >> 8u32) & 0xFFu32).to_u8()
+    b[off + 2u64] = ((v >> 16u32) & 0xFFu32).to_u8()
+    b[off + 3u64] = ((v >> 24u32) & 0xFFu32).to_u8()
+}
+
+fn put_u64_le_vec(mut b: Vec<u8>, off: u64, v: u64) {
+    put_u32_le_vec(mut b, off, (v & 0xFFFFFFFFu64).to_u32())
+    put_u32_le_vec(mut b, off + 4u64, ((v >> 32u64) & 0xFFFFFFFFu64).to_u32())
+}
+
+fn make_synthetic_evtx_with_dag() -> Vec<u8> {
+    let total: u64 = 4096u64 + 65536u64
+    let buf: Vec<u8> = Vec.filled<u8>(total, 0u8)
+    // File header "ElfFile\0"
+    let fm: [u8; 8] = [69u8, 108u8, 102u8, 70u8, 105u8, 108u8, 101u8, 0u8]
+    for i in 0u64..8u64 { buf[i] = fm[i] }
+    put_u32_le_vec(mut buf, 32u64, 128u32)
+    put_u16_le_vec(mut buf, 36u64, 1u16)
+    put_u16_le_vec(mut buf, 38u64, 3u16)
+    put_u16_le_vec(mut buf, 40u64, 4096u16)
+    put_u16_le_vec(mut buf, 42u64, 1u16)
+    let fhdr_crc = crc32_range(buf.view_of(), 0u64, 120u64)
+    put_u32_le_vec(mut buf, 124u64, fhdr_crc)
+
+    // Chunk header "ElfChnk\0" at 4096
+    let c0: u64 = 4096u64
+    let cm: [u8; 8] = [69u8, 108u8, 102u8, 67u8, 104u8, 110u8, 107u8, 0u8]
+    for i in 0u64..8u64 { buf[c0 + i] = cm[i] }
+    put_u32_le_vec(mut buf, c0 + 40u64, 128u32)
+
+    // Build 8-level fanout-4 template DAG starting at chunk offset 1024
+    let levels: u64 = 7u64
+    let fanout: u64 = 4u64
+    let offsets: Vec<u64> = Vec.filled<u64>(levels + 1u64, 0u64)
+    let pos: u64 = 1024u64
+    loop (i: u64 = levels + 1u64) {
+        if i == 0u64 { break }
+        let idx = i - 1u64
+        offsets[idx] = pos
+        let body_len: u64 = if idx == levels { 3u64 } else { fanout * 14u64 + 1u64 }
+        put_u32_le_vec(mut buf, c0 + pos + 20u64, body_len.to_u32())
+        let p = c0 + pos + 24u64
+        if idx == levels {
+            buf[p] = 0x05u8
+            buf[p + 1u64] = 0x00u8
+            buf[p + 2u64] = 0x00u8
+        } else {
+            let target = offsets[idx + 1u64]
+            for f in 0u64..fanout {
+                let tp = p + f * 14u64
+                buf[tp] = 0x0Cu8
+                buf[tp + 1u64] = 0x01u8
+                put_u32_le_vec(mut buf, tp + 6u64, target.to_u32())
+            }
+            buf[p + fanout * 14u64] = 0x00u8
+        }
+        pos += 24u64 + body_len
+        continue(i - 1u64)
+    }
+
+    // Record 1 at chunk offset 512 invoking root template T_0 (depth 7, >4096 expansions!)
+    let rp: u64 = c0 + 512u64
+    let rec_size: u64 = 24u64 + 14u64 + 1u64 + 4u64
+    buf[rp] = 0x2Au8
+    buf[rp + 1u64] = 0x2Au8
+    put_u32_le_vec(mut buf, rp + 4u64, rec_size.to_u32())
+    put_u64_le_vec(mut buf, rp + 8u64, 1u64)
+    put_u64_le_vec(mut buf, rp + 16u64, 134431234560000000u64)
+    buf[rp + 24u64] = 0x0Cu8
+    buf[rp + 25u64] = 0x01u8
+    put_u32_le_vec(mut buf, rp + 30u64, offsets[0].to_u32())
+    buf[rp + 38u64] = 0x00u8
+    put_u32_le_vec(mut buf, rp + rec_size - 4u64, rec_size.to_u32())
+
+    put_u32_le_vec(mut buf, c0 + 44u64, 512u32)
+    put_u32_le_vec(mut buf, c0 + 48u64, (512u64 + rec_size).to_u32())
+    buf
+}
+
+test "billion laughs shallow template dag is blocked with EVTX-TAMPER-007" {
+    let raw = make_synthetic_evtx_with_dag()
+    let rep = analyze_bytes_with_rules(raw.view_of(), "dag.evtx", default_options(), [])
+    assert rep.stats.template_budget_blocks >= 1u64
+    let saw_tamper = false
+    for a in rep.anomalies {
+        if a.rule_id == "EVTX-TAMPER-007" {
+            saw_tamper = true
+        }
+    }
+    assert saw_tamper
+}
+
+test "property arbitrary truncated bytes never trap parser" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let n = t.pick(256u64)
+    let buf: Vec<u8> = Vec.with_capacity<u8>(n)
+    for _ in 0u64..n {
+        buf.push((t.pick(256u64)).to_u8())
+    }
+    let rep = analyze_bytes_with_rules(buf.view_of(), "fuzz.evtx", default_options(), [])
+    assert rep.file_header.file_size == n
+}
+
+test "property filetime iso round trip" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let base: u64 = 116444736000000000u64
+    let offset = t.pick(2000000000u64) * 10000000u64 + t.pick(10000000u64)
+    let ft = base + offset
+    let iso = format_filetime_iso(ft)
+    match parse_iso_to_filetime(iso) {
+        .Some(rt) => assert rt == ft
+        .None => assert false
+    }
+}
+
+test "property csv safe cell always quoted and neutral" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let prefixes: Vec<str> = ["=", "+", "-", "@", "  =", "\t+", "ok", "\"x\""]
+    let p = prefixes[t.pick(prefixes.len())]
+    let cell = csv_safe_cell("${p}payload")
+    assert cell.starts_with("\"")
+    assert cell.ends_with("\"")
+    assert !cell.starts_with("\"=")
+    assert !cell.starts_with("\"+")
+    assert !cell.starts_with("\"-")
+    assert !cell.starts_with("\"@")
+}

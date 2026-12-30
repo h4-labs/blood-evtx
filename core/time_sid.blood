@@ -1,0 +1,269 @@
+// Windows binary forensic formatters:
+// - Exact 100-ns FILETIME -> ISO-8601 UTC (Howard Hinnant civil-from-days algorithm)
+// - Windows SYSTEMTIME (16 bytes) -> ISO-8601 UTC
+// - Windows GUID (16 bytes) -> braced uppercase "{XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}"
+// - Windows SID -> "S-rev-auth-sub1-sub2-..."
+
+pub fn push_padded(mut out: std.bytes.Bytes, val: u64, width: u64) {
+    let digits: Vec<u8> = Vec.with_capacity<u8>(width + 4u64)
+    let x = val
+    if x == 0u64 {
+        digits.push(48u8)
+    } else {
+        loop (n: u64 = x) {
+            if n == 0u64 {
+                break
+            }
+            digits.push((48u64 + (n % 10u64)).to_u8())
+            continue(n / 10u64)
+        }
+    }
+    let dl = digits.len()
+    if dl < width {
+        for _ in 0u64..(width - dl) {
+            out.push_byte(48u8)
+        }
+    }
+    for k in 0u64..dl {
+        out.push_byte(digits[dl - 1u64 - k])
+    }
+}
+
+// Converts days since 1970-01-01 to (year, month, day) using Howard Hinnant's exact algorithm.
+pub fn civil_from_days(z_in: i64) -> (i64, u64, u64) {
+    let z = z_in + 719468i64
+    let era = if z >= 0i64 { z / 146097i64 } else { (z - 146096i64) / 146097i64 }
+    let doe = (z - era * 146097i64).to_u64()
+    let yoe = (doe - doe / 1460u64 + doe / 36524u64 - doe / 146096u64) / 365u64
+    let y = yoe.to_i64() + era * 400i64
+    let doy = doe - (365u64 * yoe + yoe / 4u64 - yoe / 100u64)
+    let mp = (5u64 * doy + 2u64) / 153u64
+    let d = doy - (153u64 * mp + 2u64) / 5u64 + 1u64
+    let m = if mp < 10u64 { mp + 3u64 } else { mp - 9u64 }
+    let yf = if m <= 2u64 { y + 1i64 } else { y }
+    (yf, m, d)
+}
+
+// Exact 100-ns Windows FILETIME (ticks since 1601-01-01T00:00:00Z) -> ISO-8601 UTC string.
+// Preserves all 7 fractional second digits (100-ns resolution) matching hayabusa-evtx #105.
+pub fn format_filetime_iso(ft: u64) -> str {
+    if ft == 0u64 {
+        return "1601-01-01T00:00:00.0000000Z"
+    }
+    let epoch_diff: u64 = 116444736000000000u64
+    let ticks_per_sec: u64 = 10000000u64
+    let secs_per_day: i64 = 86400i64
+
+    let total_secs_i64: i64 = if ft >= epoch_diff {
+        ((ft - epoch_diff) / ticks_per_sec).to_i64()
+    } else {
+        let diff = epoch_diff - ft
+        let s = (diff / ticks_per_sec).to_i64()
+        let rem = diff % ticks_per_sec
+        if rem > 0u64 { -(s + 1i64) } else { -s }
+    }
+    let frac: u64 = if ft >= epoch_diff {
+        (ft - epoch_diff) % ticks_per_sec
+    } else {
+        let rem = (epoch_diff - ft) % ticks_per_sec
+        if rem > 0u64 { ticks_per_sec - rem } else { 0u64 }
+    }
+
+    let days: i64 = if total_secs_i64 >= 0i64 {
+        total_secs_i64 / secs_per_day
+    } else {
+        (total_secs_i64 - (secs_per_day - 1i64)) / secs_per_day
+    }
+    let sod: u64 = (total_secs_i64 - days * secs_per_day).to_u64()
+    let hh = sod / 3600u64
+    let mm = (sod % 3600u64) / 60u64
+    let ss = sod % 60u64
+    let (year, month, day) = civil_from_days(days)
+
+    let out = std.bytes.Bytes.with_capacity(32u64)
+    if year < 0i64 {
+        out.push_byte(45u8)
+        push_padded(mut out, (-year).to_u64(), 4u64)
+    } else {
+        push_padded(mut out, year.to_u64(), 4u64)
+    }
+    out.push_byte(45u8)
+    push_padded(mut out, month, 2u64)
+    out.push_byte(45u8)
+    push_padded(mut out, day, 2u64)
+    out.push_byte(84u8)
+    push_padded(mut out, hh, 2u64)
+    out.push_byte(58u8)
+    push_padded(mut out, mm, 2u64)
+    out.push_byte(58u8)
+    push_padded(mut out, ss, 2u64)
+    out.push_byte(46u8)
+    push_padded(mut out, frac, 7u64)
+    out.push_byte(90u8)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+// Parses an ISO-8601 UTC timestamp like "2024-05-01T12:34:56.1234567Z" into approximate Unix seconds.
+// Used for timestomp delta checks against EventRecord header FILETIME.
+pub fn parse_iso_to_filetime(iso: str) -> Option<u64> {
+    if iso.len() < 19u64 {
+        return .None
+    }
+    let b = std.bytes.of_str(iso)
+    if b[4] != 45u8 || b[7] != 45u8 || (b[10] != 84u8 && b[10] != 32u8) || b[13] != 58u8 || b[16] != 58u8 {
+        return .None
+    }
+    let yr = parse_digits(b.view_of(), 0u64, 4u64) ?? return .None
+    let mo = parse_digits(b.view_of(), 5u64, 2u64) ?? return .None
+    let dy = parse_digits(b.view_of(), 8u64, 2u64) ?? return .None
+    let hh = parse_digits(b.view_of(), 11u64, 2u64) ?? return .None
+    let mm = parse_digits(b.view_of(), 14u64, 2u64) ?? return .None
+    let ss = parse_digits(b.view_of(), 17u64, 2u64) ?? return .None
+    if mo < 1u64 || mo > 12u64 || dy < 1u64 || dy > 31u64 || hh > 23u64 || mm > 59u64 || ss > 60u64 {
+        return .None
+    }
+    let days = days_from_civil(yr.to_i64(), mo, dy)
+    let unix_secs = days * 86400i64 + (hh * 3600u64 + mm * 60u64 + ss).to_i64()
+    if unix_secs < -11644473600i64 {
+        return .None
+    }
+    let frac: u64 = 0u64
+    if b.len() > 20u64 && b[19] == 46u8 {
+        let weight: u64 = 1000000u64
+        loop (i: u64 = 20u64, w: u64 = weight, f: u64 = 0u64) {
+            if i >= b.len() || w == 0u64 {
+                frac = f
+                break
+            }
+            let ch = b[i]
+            if ch < 48u8 || ch > 57u8 {
+                frac = f
+                break
+            }
+            continue(i + 1u64, w / 10u64, f + (ch - 48u8).to_u64() * w)
+        }
+    }
+    let ft_secs = (unix_secs + 11644473600i64).to_u64()
+    .Some(ft_secs * 10000000u64 + frac)
+}
+
+fn parse_digits(b: [u8], off: u64, count: u64) -> Option<u64> {
+    if off > b.len() || count > b.len() - off {
+        return .None
+    }
+    let acc: u64 = 0u64
+    for i in 0u64..count {
+        let ch = b[off + i]
+        if ch < 48u8 || ch > 57u8 {
+            return .None
+        }
+        acc = acc * 10u64 + (ch - 48u8).to_u64()
+    }
+    .Some(acc)
+}
+
+pub fn days_from_civil(y_in: i64, m: u64, d: u64) -> i64 {
+    let y = if m <= 2u64 { y_in - 1i64 } else { y_in }
+    let era = if y >= 0i64 { y / 400i64 } else { (y - 399i64) / 400i64 }
+    let yoe = (y - era * 400i64).to_u64()
+    let mp = if m > 2u64 { m - 3u64 } else { m + 9u64 }
+    let doy = (153u64 * mp + 2u64) / 5u64 + d - 1u64
+    let doe = yoe * 365u64 + yoe / 4u64 - yoe / 100u64 + doy
+    era * 146097i64 + doe.to_i64() - 719468i64
+}
+
+pub fn format_systemtime_iso(data: [u8], off: u64) -> Option<str> {
+    let year = read_u16_le(data, off) ?? return .None
+    let month = read_u16_le(data, off + 2u64) ?? return .None
+    let day = read_u16_le(data, off + 6u64) ?? return .None
+    let hour = read_u16_le(data, off + 8u64) ?? return .None
+    let minute = read_u16_le(data, off + 10u64) ?? return .None
+    let second = read_u16_le(data, off + 12u64) ?? return .None
+    let millis = read_u16_le(data, off + 14u64) ?? return .None
+    if month < 1u16 || month > 12u16 || day < 1u16 || day > 31u16 || hour > 23u16 || minute > 59u16 || second > 60u16 || millis > 999u16 {
+        return .None
+    }
+    let out = std.bytes.Bytes.with_capacity(28u64)
+    push_padded(mut out, year.to_u64(), 4u64)
+    out.push_byte(45u8)
+    push_padded(mut out, month.to_u64(), 2u64)
+    out.push_byte(45u8)
+    push_padded(mut out, day.to_u64(), 2u64)
+    out.push_byte(84u8)
+    push_padded(mut out, hour.to_u64(), 2u64)
+    out.push_byte(58u8)
+    push_padded(mut out, minute.to_u64(), 2u64)
+    out.push_byte(58u8)
+    push_padded(mut out, second.to_u64(), 2u64)
+    out.push_byte(46u8)
+    push_padded(mut out, millis.to_u64(), 3u64)
+    out.push_byte(90u8)
+    try { .Some(out.to_str()?) } catch { std.Malformed { .. } => .None }
+}
+
+// Formats a 16-byte Windows GUID with uppercase braces: "{XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}".
+pub fn format_guid_braced(data: [u8], off: u64) -> Option<str> {
+    if off > data.len() || 16u64 > data.len() - off {
+        return .None
+    }
+    let out = std.bytes.Bytes.with_capacity(38u64)
+    out.push_byte(123u8) // '{'
+    // data1 (LE u32)
+    push_hex_byte_upper(mut out, data[off + 3u64])
+    push_hex_byte_upper(mut out, data[off + 2u64])
+    push_hex_byte_upper(mut out, data[off + 1u64])
+    push_hex_byte_upper(mut out, data[off])
+    out.push_byte(45u8)
+    // data2 (LE u16)
+    push_hex_byte_upper(mut out, data[off + 5u64])
+    push_hex_byte_upper(mut out, data[off + 4u64])
+    out.push_byte(45u8)
+    // data3 (LE u16)
+    push_hex_byte_upper(mut out, data[off + 7u64])
+    push_hex_byte_upper(mut out, data[off + 6u64])
+    out.push_byte(45u8)
+    // data4[0..2] (BE)
+    push_hex_byte_upper(mut out, data[off + 8u64])
+    push_hex_byte_upper(mut out, data[off + 9u64])
+    out.push_byte(45u8)
+    // data4[2..8] (BE)
+    for i in 10u64..16u64 {
+        push_hex_byte_upper(mut out, data[off + i])
+    }
+    out.push_byte(125u8) // '}'
+    try { .Some(out.to_str()?) } catch { std.Malformed { .. } => .None }
+}
+
+// Decodes a Windows binary SID starting at `off`, returning (sid_str, byte_len).
+pub fn decode_sid(data: [u8], off: u64) -> Option<(str, u64)> {
+    if off > data.len() || 8u64 > data.len() - off {
+        return .None
+    }
+    let rev = data[off]
+    let sub_count = data[off + 1u64].to_u64()
+    if sub_count > 15u64 {
+        return .None
+    }
+    let need = 8u64 + sub_count * 4u64
+    if need > data.len() - off {
+        return .None
+    }
+    let auth: u64 = 0u64
+    for i in 0u64..6u64 {
+        auth = (auth << 8u64) | data[off + 2u64 + i].to_u64()
+    }
+    let out = std.bytes.Bytes.with_capacity(48u64)
+    out.push_str("S-")
+    out.push_u64(rev.to_u64())
+    out.push_byte(45u8)
+    out.push_u64(auth)
+    for j in 0u64..sub_count {
+        let sa = match read_u32_le(data, off + 8u64 + j * 4u64) {
+            .Some(v) => v
+            .None => return .None
+        }
+        out.push_byte(45u8)
+        out.push_u64(sa.to_u64())
+    }
+    try { .Some((out.to_str()?, need)) } catch { std.Malformed { .. } => .None }
+}

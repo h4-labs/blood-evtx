@@ -1,0 +1,318 @@
+// Bounds-safe binary readers, UTF-16LE surrogate-safe decoder, and Windows-1252 decoder.
+// Zero traps on untrusted or truncated offsets.
+
+pub fn read_u8_at(data: [u8], off: u64) -> Option<u8> {
+    if off < data.len() {
+        .Some(data[off])
+    } else {
+        .None
+    }
+}
+
+pub fn read_u16_le(data: [u8], off: u64) -> Option<u16> {
+    if off + 2u64 <= data.len() && off <= data.len() {
+        let b0 = data[off].to_u16()
+        let b1 = data[off + 1u64].to_u16()
+        .Some(b0 | (b1 << 8u16))
+    } else {
+        .None
+    }
+}
+
+pub fn read_u16_be(data: [u8], off: u64) -> Option<u16> {
+    if off + 2u64 <= data.len() && off <= data.len() {
+        let b0 = data[off].to_u16()
+        let b1 = data[off + 1u64].to_u16()
+        .Some((b0 << 8u16) | b1)
+    } else {
+        .None
+    }
+}
+
+pub fn read_i16_le(data: [u8], off: u64) -> Option<i16> {
+    match read_u16_le(data, off) {
+        .Some(v) => .Some(v.to_i16())
+        .None => .None
+    }
+}
+
+pub fn read_u32_le(data: [u8], off: u64) -> Option<u32> {
+    if off <= data.len() && data.len() - off >= 4u64 {
+        let b0 = data[off].to_u32()
+        let b1 = data[off + 1u64].to_u32()
+        let b2 = data[off + 2u64].to_u32()
+        let b3 = data[off + 3u64].to_u32()
+        .Some(b0 | (b1 << 8u32) | (b2 << 16u32) | (b3 << 24u32))
+    } else {
+        .None
+    }
+}
+
+pub fn read_u32_be(data: [u8], off: u64) -> Option<u32> {
+    if off <= data.len() && data.len() - off >= 4u64 {
+        let b0 = data[off].to_u32()
+        let b1 = data[off + 1u64].to_u32()
+        let b2 = data[off + 2u64].to_u32()
+        let b3 = data[off + 3u64].to_u32()
+        .Some((b0 << 24u32) | (b1 << 16u32) | (b2 << 8u32) | b3)
+    } else {
+        .None
+    }
+}
+
+pub fn read_i32_le(data: [u8], off: u64) -> Option<i32> {
+    match read_u32_le(data, off) {
+        .Some(v) => .Some(v.to_i32())
+        .None => .None
+    }
+}
+
+pub fn read_u64_le(data: [u8], off: u64) -> Option<u64> {
+    if off <= data.len() && data.len() - off >= 8u64 {
+        let lo = match read_u32_le(data, off) {
+            .Some(v) => v.to_u64()
+            .None => return .None
+        }
+        let hi = match read_u32_le(data, off + 4u64) {
+            .Some(v) => v.to_u64()
+            .None => return .None
+        }
+        .Some(lo | (hi << 32u64))
+    } else {
+        .None
+    }
+}
+
+pub fn read_i64_le(data: [u8], off: u64) -> Option<i64> {
+    match read_u64_le(data, off) {
+        .Some(v) => .Some(v.to_i64())
+        .None => .None
+    }
+}
+
+// Appends a Unicode scalar value (0..=0x10FFFF) as UTF-8 bytes into `out`.
+pub fn push_utf8_codepoint(mut out: std.bytes.Bytes, cp: u32) {
+    let c = if cp > 0x10FFFFu32 || (cp >= 0xD800u32 && cp <= 0xDFFFu32) {
+        0xFFFDu32
+    } else {
+        cp
+    }
+    if c <= 0x7Fu32 {
+        out.push_byte(c.to_u8())
+    } else if c <= 0x7FFu32 {
+        out.push_byte((0xC0u32 | (c >> 6u32)).to_u8())
+        out.push_byte((0x80u32 | (c & 0x3Fu32)).to_u8())
+    } else if c <= 0xFFFFu32 {
+        out.push_byte((0xE0u32 | (c >> 12u32)).to_u8())
+        out.push_byte((0x80u32 | ((c >> 6u32) & 0x3Fu32)).to_u8())
+        out.push_byte((0x80u32 | (c & 0x3Fu32)).to_u8())
+    } else {
+        out.push_byte((0xF0u32 | (c >> 18u32)).to_u8())
+        out.push_byte((0x80u32 | ((c >> 12u32) & 0x3Fu32)).to_u8())
+        out.push_byte((0x80u32 | ((c >> 6u32) & 0x3Fu32)).to_u8())
+        out.push_byte((0x80u32 | (c & 0x3Fu32)).to_u8())
+    }
+}
+
+// Decodes `char_count` UTF-16LE code units starting at `off`, stopping early on NUL.
+// Safely handles surrogate pairs and replaces lone surrogates with U+FFFD.
+pub fn decode_utf16le_chars(data: [u8], off: u64, char_count: u64) -> Option<str> {
+    if off > data.len() {
+        return .None
+    }
+    if char_count > (data.len() - off) / 2u64 {
+        return .None
+    }
+    let out = std.bytes.Bytes.with_capacity(char_count * 2u64)
+    loop (i: u64 = 0u64) {
+        if i >= char_count {
+            break
+        }
+        let u = match read_u16_le(data, off + i * 2u64) {
+            .Some(v) => v
+            .None => return .None
+        }
+        if u == 0u16 {
+            break
+        }
+        if u >= 0xD800u16 && u <= 0xDBFFu16 {
+            if i + 1u64 < char_count {
+                let lo = match read_u16_le(data, off + (i + 1u64) * 2u64) {
+                    .Some(v) => v
+                    .None => 0u16
+                }
+                if lo >= 0xDC00u16 && lo <= 0xDFFFu16 {
+                    let cp = 0x10000u32 + ((u.to_u32() - 0xD800u32) << 10u32) + (lo.to_u32() - 0xDC00u32)
+                    push_utf8_codepoint(mut out, cp)
+                    continue(i + 2u64)
+                }
+            }
+            push_utf8_codepoint(mut out, 0xFFFDu32)
+            continue(i + 1u64)
+        } else if u >= 0xDC00u16 && u <= 0xDFFFu16 {
+            push_utf8_codepoint(mut out, 0xFFFDu32)
+            continue(i + 1u64)
+        } else {
+            push_utf8_codepoint(mut out, u.to_u32())
+            continue(i + 1u64)
+        }
+    }
+    try { .Some(out.to_str()?) } catch { std.Malformed { .. } => .Some("") }
+}
+
+// Decodes a NUL-terminated UTF-16LE string starting at `off`, returning (text, next_offset).
+pub fn decode_utf16le_nul(data: [u8], off: u64, max_chars: u64) -> Option<(str, u64)> {
+    if off > data.len() {
+        return .None
+    }
+    let out = std.bytes.Bytes.with_capacity(64u64)
+    let pos = off
+    let count: u64 = 0u64
+    loop (i: u64 = 0u64) {
+        if i >= max_chars {
+            return .None
+        }
+        let u = match read_u16_le(data, off + i * 2u64) {
+            .Some(v) => v
+            .None => return .None
+        }
+        if u == 0u16 {
+            pos = off + (i + 1u64) * 2u64
+            break
+        }
+        if u >= 0xD800u16 && u <= 0xDBFFu16 {
+            let lo = match read_u16_le(data, off + (i + 1u64) * 2u64) {
+                .Some(v) => v
+                .None => 0u16
+            }
+            if lo >= 0xDC00u16 && lo <= 0xDFFFu16 {
+                let cp = 0x10000u32 + ((u.to_u32() - 0xD800u32) << 10u32) + (lo.to_u32() - 0xDC00u32)
+                push_utf8_codepoint(mut out, cp)
+                count += 2u64
+                continue(i + 2u64)
+            }
+            push_utf8_codepoint(mut out, 0xFFFDu32)
+            count += 1u64
+            continue(i + 1u64)
+        } else if u >= 0xDC00u16 && u <= 0xDFFFu16 {
+            push_utf8_codepoint(mut out, 0xFFFDu32)
+            count += 1u64
+            continue(i + 1u64)
+        } else {
+            push_utf8_codepoint(mut out, u.to_u32())
+            count += 1u64
+            continue(i + 1u64)
+        }
+    }
+    let _ = count
+    try { .Some((out.to_str()?, pos)) } catch { std.Malformed { .. } => .Some(("", pos)) }
+}
+
+// Windows-1252 mapping for 0x80..=0x9F (Encoding Standard).
+pub fn win1252_cp(b: u8) -> u32 {
+    match b {
+        0x80u8 => 0x20ACu32
+        0x82u8 => 0x201Au32
+        0x83u8 => 0x0192u32
+        0x84u8 => 0x201Eu32
+        0x85u8 => 0x2026u32
+        0x86u8 => 0x2020u32
+        0x87u8 => 0x2021u32
+        0x88u8 => 0x02C6u32
+        0x89u8 => 0x2030u32
+        0x8Au8 => 0x0160u32
+        0x8Bu8 => 0x2039u32
+        0x8Cu8 => 0x0152u32
+        0x8Eu8 => 0x017Du32
+        0x91u8 => 0x2018u32
+        0x92u8 => 0x2019u32
+        0x93u8 => 0x201Cu32
+        0x94u8 => 0x201Du32
+        0x95u8 => 0x2022u32
+        0x96u8 => 0x2013u32
+        0x97u8 => 0x2014u32
+        0x98u8 => 0x02DCu32
+        0x99u8 => 0x2122u32
+        0x9Au8 => 0x0161u32
+        0x9Bu8 => 0x203Au32
+        0x9Cu8 => 0x0153u32
+        0x9Eu8 => 0x017Eu32
+        0x9Fu8 => 0x0178u32
+        _ => b.to_u32()
+    }
+}
+
+pub fn decode_win1252(data: [u8], off: u64, byte_len: u64) -> Option<str> {
+    if off > data.len() || byte_len > data.len() - off {
+        return .None
+    }
+    let out = std.bytes.Bytes.with_capacity(byte_len)
+    for i in 0u64..byte_len {
+        let b = data[off + i]
+        if b != 0u8 {
+            push_utf8_codepoint(mut out, win1252_cp(b))
+        }
+    }
+    try { .Some(out.to_str()?) } catch { std.Malformed { .. } => .Some("") }
+}
+
+pub fn push_hex_byte_upper(mut out: std.bytes.Bytes, b: u8) {
+    let digits = "0123456789ABCDEF"
+    let hi = ((b >> 4u8) & 0x0Fu8).to_u64()
+    let lo = (b & 0x0Fu8).to_u64()
+    out.push_byte(digits.byte(hi))
+    out.push_byte(digits.byte(lo))
+}
+
+pub fn hex_encode_upper(data: [u8], off: u64, len: u64) -> str {
+    if off > data.len() || len > data.len() - off {
+        return ""
+    }
+    let out = std.bytes.Bytes.with_capacity(len * 2u64)
+    for i in 0u64..len {
+        push_hex_byte_upper(mut out, data[off + i])
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn hex_u32(v: u32) -> str {
+    let out = std.bytes.Bytes.with_capacity(10u64)
+    out.push_str("0x")
+    let started = false
+    for s in 0u64..8u64 {
+        let shift = (7u64 - s) * 4u64
+        let nib = ((v >> shift.to_u32()) & 0x0Fu32).to_u64()
+        if nib != 0u64 || started || s == 7u64 {
+            started = true
+            out.push_byte("0123456789abcdef".byte(nib))
+        }
+    }
+    try { out.to_str()? } catch { std.Malformed { .. } => "0x0" }
+}
+
+pub fn hex_u64(v: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(18u64)
+    out.push_str("0x")
+    let started = false
+    for s in 0u64..16u64 {
+        let shift = (15u64 - s) * 4u64
+        let nib = (v >> shift) & 0x0Fu64
+        if nib != 0u64 || started || s == 15u64 {
+            started = true
+            out.push_byte("0123456789abcdef".byte(nib))
+        }
+    }
+    try { out.to_str()? } catch { std.Malformed { .. } => "0x0" }
+}
+
+pub fn bytes_eq_ascii(data: [u8], off: u64, lit: [u8]) -> bool {
+    if off > data.len() || lit.len() > data.len() - off {
+        return false
+    }
+    for i in 0u64..lit.len() {
+        if data[off + i] != lit[i] {
+            return false
+        }
+    }
+    true
+}

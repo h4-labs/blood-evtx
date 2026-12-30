@@ -1,0 +1,909 @@
+// Pure-Blood BinXML decoder & streaming EventBuilder (zero allocations for DOM trees).
+// Defenses built in:
+// - Cycle-guarded template expansion (`active_templates` check + `cycle_stops` counter)
+// - Bounded nesting depth (`MAX_BINXML_DEPTH = 32`, `MAX_TEMPLATE_DEPTH = 32`)
+// - Per-record ExpansionBudget (`MAX_TEMPLATE_EXPANSIONS = 4096`, `MAX_EXPANDED_TOKENS = 65536`)
+//   blocking CWE-776 Billion Laughs DAG amplification
+// - `dep_id` heuristic recovery on OpenStartElement (matching real dirty Windows EVTX logs)
+// - Stale template GUID guard on slack records (matching hayabusa-evtx slack defense)
+
+pub const MAX_BINXML_DEPTH: u64 = 32u64
+pub const MAX_TEMPLATE_DEPTH: u64 = 32u64
+pub const MAX_TEMPLATE_EXPANSIONS: u64 = 4096u64
+pub const MAX_EXPANDED_TOKENS: u64 = 65536u64
+pub const MAX_ELEM_STACK: u64 = 64u64
+
+@derive(Copy)
+pub struct DecodeBudget {
+    pub template_expansions: u64
+    pub emitted_tokens: u64
+    pub template_budget_blocks: u64
+    pub binxml_depth_blocks: u64
+    pub cycle_stops: u64
+}
+
+pub fn new_decode_budget() -> DecodeBudget {
+    DecodeBudget {
+        template_expansions: 0u64
+        emitted_tokens: 0u64
+        template_budget_blocks: 0u64
+        binxml_depth_blocks: 0u64
+        cycle_stops: 0u64
+    }
+}
+
+pub struct SubVal {
+    pub vtype: u8
+    pub text: str
+    pub raw_filetime: u64
+    pub start_off: u64
+    pub size: u64
+    pub is_binxml: bool
+    pub is_null: bool
+}
+
+pub struct EventBuilder {
+    pub ev: EvtxEvent
+    pub elem_stack: Vec<str>
+    pub in_open_tag: bool
+    pub cur_tag: str
+    pub cur_attr: str
+    pub cur_data_name: str
+    pub cur_text: std.bytes.Bytes
+    pub cur_filetime: u64
+    pub in_system: bool
+    pub in_event_data: bool
+    pub in_user_data: bool
+    pub include_xml: bool
+    pub xml_buf: std.bytes.Bytes
+    pub data_unnamed_idx: u64
+    pub pending_data_val: bool
+}
+
+pub fn new_event_builder(
+    chunk_index: u64,
+    file_offset: u64,
+    record_id: u64,
+    written_ft: u64,
+    provenance: RecordProvenance,
+    include_xml: bool,
+) -> EventBuilder {
+    let ev = EvtxEvent {
+        chunk_index: chunk_index
+        file_offset: file_offset
+        record_id: record_id
+        written_filetime: written_ft
+        written_time: format_filetime_iso(written_ft)
+        provenance: provenance
+        event_id: 0u32
+        event_id_qualifiers: ""
+        level: ""
+        channel: ""
+        provider: ""
+        computer: ""
+        time_created: ""
+        time_created_filetime: 0u64
+        process_id: ""
+        thread_id: ""
+        keywords: ""
+        task: ""
+        opcode: ""
+        security_user_id: ""
+        event_data: []
+        user_data: []
+        xml: ""
+    }
+    EventBuilder {
+        ev: ev
+        elem_stack: []
+        in_open_tag: false
+        cur_tag: ""
+        cur_attr: ""
+        cur_data_name: ""
+        cur_text: std.bytes.Bytes.with_capacity(64u64)
+        cur_filetime: 0u64
+        in_system: false
+        in_event_data: false
+        in_user_data: false
+        include_xml: include_xml
+        xml_buf: std.bytes.Bytes.with_capacity(if include_xml { 512u64 } else { 0u64 })
+        data_unnamed_idx: 0u64
+        pending_data_val: false
+    }
+}
+
+fn push_xml_escaped(mut out: std.bytes.Bytes, s: str) {
+    let b = std.bytes.of_str(s)
+    for i in 0u64..b.len() {
+        let ch = b[i]
+        match ch {
+            60u8 => out.push_str("&lt;")
+            62u8 => out.push_str("&gt;")
+            38u8 => out.push_str("&amp;")
+            34u8 => out.push_str("&quot;")
+            _ => out.push_byte(ch)
+        }
+    }
+}
+
+fn builder_open_element(mut b: EventBuilder, name: str) {
+    b.cur_tag = name.clone()
+    b.cur_attr = ""
+    b.cur_data_name = ""
+    b.cur_text.clear()
+    b.cur_filetime = 0u64
+    b.in_open_tag = true
+    if name == "System" { b.in_system = true }
+    if name == "EventData" { b.in_event_data = true }
+    if name == "UserData" { b.in_user_data = true }
+    if b.elem_stack.len() < MAX_ELEM_STACK {
+        b.elem_stack.push(name.clone())
+    }
+    if b.include_xml {
+        b.xml_buf.push_byte(60u8)
+        b.xml_buf.push_str(name)
+    }
+}
+
+fn builder_attr_name(mut b: EventBuilder, name: str) {
+    b.cur_attr = name.clone()
+    if b.include_xml {
+        b.xml_buf.push_byte(32u8)
+        b.xml_buf.push_str(name)
+        b.xml_buf.push_str("=\"")
+    }
+}
+
+fn builder_attr_value(mut b: EventBuilder, val: str, raw_ft: u64) {
+    if b.include_xml {
+        push_xml_escaped(mut b.xml_buf, val)
+        b.xml_buf.push_byte(34u8)
+    }
+    let tag = b.cur_tag
+    let attr = b.cur_attr
+    if tag == "Provider" && attr == "Name" {
+        b.ev.provider = val.clone()
+    } else if tag == "EventID" && attr == "Qualifiers" {
+        b.ev.event_id_qualifiers = val.clone()
+    } else if tag == "TimeCreated" && attr == "SystemTime" {
+        b.ev.time_created = val.clone()
+        if raw_ft > 0u64 {
+            b.ev.time_created_filetime = raw_ft
+        } else {
+            match parse_iso_to_filetime(val) {
+                .Some(ft) => { b.ev.time_created_filetime = ft }
+                .None => {}
+            }
+        }
+    } else if tag == "Execution" && attr == "ProcessID" {
+        b.ev.process_id = val.clone()
+    } else if tag == "Execution" && attr == "ThreadID" {
+        b.ev.thread_id = val.clone()
+    } else if tag == "Security" && attr == "UserID" {
+        b.ev.security_user_id = val.clone()
+    } else if (tag == "Data" || tag == "ComplexData") && attr == "Name" {
+        b.cur_data_name = val.clone()
+    }
+    b.cur_attr = ""
+}
+
+fn builder_close_start(mut b: EventBuilder) {
+    if b.in_open_tag && b.include_xml {
+        b.xml_buf.push_byte(62u8)
+    }
+    b.in_open_tag = false
+    b.pending_data_val = (b.cur_tag == "Data" || b.cur_tag == "ComplexData")
+}
+
+fn builder_text(mut b: EventBuilder, val: str, raw_ft: u64) {
+    if b.in_open_tag {
+        builder_attr_value(mut b, val, raw_ft)
+        return
+    }
+    if b.include_xml {
+        push_xml_escaped(mut b.xml_buf, val)
+    }
+    b.cur_text.push_str(val)
+    if raw_ft > 0u64 {
+        b.cur_filetime = raw_ft
+    }
+}
+
+fn flush_element_text(mut b: EventBuilder, tag: str) {
+    let txt = std.text.from_utf8_lossy(b.cur_text.view_of())
+    if b.in_system {
+        match tag {
+            "EventID" => {
+                let eid = try { std.num.parse_u64(txt.trim())? } catch { std.Malformed { .. } => 0u64, std.Overflow { .. } => 0u64 }
+                if eid > 0u64 { b.ev.event_id = eid.to_u32() }
+            }
+            "Level" => { b.ev.level = txt.trim() }
+            "Task" => { b.ev.task = txt.trim() }
+            "Opcode" => { b.ev.opcode = txt.trim() }
+            "Keywords" => { b.ev.keywords = txt.trim() }
+            "EventRecordID" => {
+                if b.ev.record_id == 0u64 {
+                    let rid = try { std.num.parse_u64(txt.trim())? } catch { std.Malformed { .. } => 0u64, std.Overflow { .. } => 0u64 }
+                    if rid > 0u64 { b.ev.record_id = rid }
+                }
+            }
+            "Channel" => { b.ev.channel = txt.trim() }
+            "Computer" => { b.ev.computer = txt.trim() }
+            _ => {}
+        }
+    } else if b.in_event_data && (tag == "Data" || tag == "ComplexData") {
+        let key = if b.cur_data_name.len() > 0u64 {
+            b.cur_data_name.clone()
+        } else {
+            b.data_unnamed_idx += 1u64
+            "Data_${b.data_unnamed_idx}"
+        }
+        b.ev.event_data.push(KeyValue { key: key, value: txt })
+        b.cur_data_name = ""
+        b.pending_data_val = false
+    } else if b.in_event_data && tag != "EventData" && txt.len() > 0u64 {
+        b.ev.event_data.push(KeyValue { key: tag.clone(), value: txt })
+    } else if b.in_user_data && tag != "UserData" && txt.len() > 0u64 {
+        b.ev.user_data.push(KeyValue { key: tag.clone(), value: txt })
+    }
+    b.cur_text.clear()
+    b.cur_filetime = 0u64
+}
+
+fn builder_close_empty(mut b: EventBuilder) {
+    if b.include_xml {
+        b.xml_buf.push_str("/>")
+    }
+    b.in_open_tag = false
+    let tag = try { b.elem_stack.pop()? } catch { std.NotFound { .. } => b.cur_tag.clone() }
+    if b.in_event_data && (tag == "Data" || tag == "ComplexData") {
+        let key = if b.cur_data_name.len() > 0u64 {
+            b.cur_data_name.clone()
+        } else {
+            b.data_unnamed_idx += 1u64
+            "Data_${b.data_unnamed_idx}"
+        }
+        b.ev.event_data.push(KeyValue { key: key, value: "" })
+        b.cur_data_name = ""
+    }
+    if tag == "System" { b.in_system = false }
+    if tag == "EventData" { b.in_event_data = false }
+    if tag == "UserData" { b.in_user_data = false }
+    b.cur_tag = if b.elem_stack.len() > 0u64 {
+        b.elem_stack[b.elem_stack.len() - 1u64].clone()
+    } else {
+        ""
+    }
+    b.pending_data_val = false
+}
+
+fn builder_close_element(mut b: EventBuilder) {
+    let tag = if b.elem_stack.len() > 0u64 {
+        try { b.elem_stack.pop()? } catch { std.NotFound { .. } => return }
+    } else {
+        return
+    }
+    if b.in_open_tag {
+        builder_close_start(mut b)
+    }
+    flush_element_text(mut b, tag)
+    if b.include_xml && tag.len() > 0u64 {
+        b.xml_buf.push_str("</")
+        b.xml_buf.push_str(tag)
+        b.xml_buf.push_byte(62u8)
+    }
+    if tag == "System" { b.in_system = false }
+    if tag == "EventData" { b.in_event_data = false }
+    if tag == "UserData" { b.in_user_data = false }
+    b.cur_tag = if b.elem_stack.len() > 0u64 {
+        b.elem_stack[b.elem_stack.len() - 1u64].clone()
+    } else {
+        ""
+    }
+}
+
+// Reads a BinXmlNameRef at `pos`, returning (name, new_pos).
+// Inline names sit directly at `name_off == pos`; cached names sit elsewhere in the chunk.
+fn read_binxml_name(chunk: [u8], pos: u64) -> Option<(str, u64)> {
+    let name_off = (read_u32_le(chunk, pos) ?? return .None).to_u64()
+    let after_ref = pos + 4u64
+    let is_inline = (name_off == after_ref)
+    if name_off + 8u64 > chunk.len() || name_off > chunk.len() {
+        return .None
+    }
+    // Name record layout: next_offset(4), hash(2), char_len(2), utf16le[char_len], nul(2)
+    let char_len = (read_u16_le(chunk, name_off + 6u64) ?? return .None).to_u64()
+    let text = decode_utf16le_chars(chunk, name_off + 8u64, char_len) ?? return .None
+    let next_pos = if is_inline {
+        let end_off = name_off + 8u64 + char_len * 2u64 + 2u64
+        if end_off <= chunk.len() { end_off } else { chunk.len() }
+    } else {
+        after_ref
+    }
+    .Some((text, next_pos))
+}
+
+// Decodes a BinXML value of type `vtype` at `pos` (with optional fixed `sized_len`).
+// Returns (text, raw_filetime, next_pos).
+fn decode_value(chunk: [u8], pos: u64, vtype: u8, sized_len: Option<u64>) -> Option<(str, u64, u64)> {
+    let base_type = vtype & 0x7Fu8
+    let is_array = (vtype & 0x80u8) != 0u8
+    if is_array {
+        let sz = sized_len ?? return .None
+        if pos > chunk.len() || sz > chunk.len() - pos {
+            return .None
+        }
+        let end_pos = pos + sz
+        if vtype == 0x81u8 {
+            // StringArray: sequence of NUL-terminated UTF-16LE strings
+            let parts: Vec<str> = []
+            loop (p: u64 = pos) {
+                if p + 2u64 > end_pos {
+                    break
+                }
+                match decode_utf16le_nul(chunk, p, (end_pos - p) / 2u64) {
+                    .Some((s, np)) => {
+                        parts.push(s)
+                        if np <= p { break }
+                        continue(np)
+                    }
+                    .None => break
+                }
+            }
+            return .Some((std.text.join(parts, ", "), 0u64, end_pos))
+        }
+        // Compact array formatting for GUID / Int / Hex / Binary arrays
+        let out = std.bytes.Bytes.with_capacity(64u64)
+        out.push_byte(91u8)
+        let first = true
+        if base_type == 0x0Fu8 {
+            loop (p: u64 = pos) {
+                if p + 16u64 > end_pos { break }
+                if !first { out.push_str(", ") }
+                first = false
+                match format_guid_braced(chunk, p) {
+                    .Some(g) => out.push_str(g)
+                    .None => break
+                }
+                continue(p + 16u64)
+            }
+        } else if base_type == 0x08u8 || base_type == 0x14u8 {
+            loop (p: u64 = pos) {
+                if p + 4u64 > end_pos { break }
+                if !first { out.push_str(", ") }
+                first = false
+                let v = read_u32_le(chunk, p) ?? 0u32
+                if base_type == 0x14u8 { out.push_str(hex_u32(v)) } else { out.push_u64(v.to_u64()) }
+                continue(p + 4u64)
+            }
+        } else if base_type == 0x0Au8 || base_type == 0x15u8 {
+            loop (p: u64 = pos) {
+                if p + 8u64 > end_pos { break }
+                if !first { out.push_str(", ") }
+                first = false
+                let v = read_u64_le(chunk, p) ?? 0u64
+                if base_type == 0x15u8 { out.push_str(hex_u64(v)) } else { out.push_u64(v) }
+                continue(p + 8u64)
+            }
+        } else {
+            let cap = if sz > 64u64 { 64u64 } else { sz }
+            out.push_str(hex_encode_upper(chunk, pos, cap))
+        }
+        out.push_byte(93u8)
+        let txt = try { out.to_str()? } catch { std.Malformed { .. } => "[]" }
+        return .Some((txt, 0u64, end_pos))
+    }
+
+    match base_type {
+        0x00u8 => {
+            let step = match sized_len { .Some(n) => n, .None => 0u64 }
+            if step > chunk.len() - pos { return .None }
+            .Some(("", 0u64, pos + step))
+        }
+        0x01u8 => {
+            match sized_len {
+                .Some(sz) => {
+                    if pos > chunk.len() || sz > chunk.len() - pos { return .None }
+                    let s = decode_utf16le_chars(chunk, pos, sz / 2u64) ?? return .None
+                    .Some((s, 0u64, pos + sz))
+                }
+                .None => {
+                    let chars = (read_u16_le(chunk, pos) ?? return .None).to_u64()
+                    let s = decode_utf16le_chars(chunk, pos + 2u64, chars) ?? return .None
+                    .Some((s, 0u64, pos + 2u64 + chars * 2u64))
+                }
+            }
+        }
+        0x02u8 => {
+            let sz = sized_len ?? return .None
+            if pos > chunk.len() || sz > chunk.len() - pos { return .None }
+            let s = decode_win1252(chunk, pos, sz) ?? return .None
+            .Some((s, 0u64, pos + sz))
+        }
+        0x03u8 => {
+            let b = read_u8_at(chunk, pos) ?? return .None
+            .Some(("${b.to_i8()}", 0u64, pos + 1u64))
+        }
+        0x04u8 => {
+            let b = read_u8_at(chunk, pos) ?? return .None
+            .Some(("${b}", 0u64, pos + 1u64))
+        }
+        0x05u8 => {
+            let v = read_i16_le(chunk, pos) ?? return .None
+            .Some(("${v}", 0u64, pos + 2u64))
+        }
+        0x06u8 => {
+            let v = read_u16_le(chunk, pos) ?? return .None
+            .Some(("${v}", 0u64, pos + 2u64))
+        }
+        0x07u8 => {
+            let v = read_i32_le(chunk, pos) ?? return .None
+            .Some(("${v}", 0u64, pos + 4u64))
+        }
+        0x08u8 => {
+            let v = read_u32_le(chunk, pos) ?? return .None
+            .Some(("${v}", 0u64, pos + 4u64))
+        }
+        0x09u8 => {
+            let v = read_i64_le(chunk, pos) ?? return .None
+            .Some(("${v}", 0u64, pos + 8u64))
+        }
+        0x0Au8 => {
+            let v = read_u64_le(chunk, pos) ?? return .None
+            .Some(("${v}", 0u64, pos + 8u64))
+        }
+        0x0Bu8 => {
+            let v = read_u32_le(chunk, pos) ?? return .None
+            .Some((hex_u32(v), 0u64, pos + 4u64))
+        }
+        0x0Cu8 => {
+            let v = read_u64_le(chunk, pos) ?? return .None
+            .Some((hex_u64(v), 0u64, pos + 8u64))
+        }
+        0x0Du8 => {
+            let sz = match sized_len { .Some(n) => n, .None => 4u64 }
+            if pos > chunk.len() || sz > chunk.len() - pos { return .None }
+            let raw = if sz >= 4u64 { read_u32_le(chunk, pos) ?? 0u32 } else { (read_u8_at(chunk, pos) ?? 0u8).to_u32() }
+            .Some((if raw != 0u32 { "true" } else { "false" }, 0u64, pos + sz))
+        }
+        0x0Eu8 => {
+            let sz = sized_len ?? return .None
+            if pos > chunk.len() || sz > chunk.len() - pos { return .None }
+            let cap = if sz > 256u64 { 256u64 } else { sz }
+            .Some((hex_encode_upper(chunk, pos, cap), 0u64, pos + sz))
+        }
+        0x0Fu8 => {
+            let g = format_guid_braced(chunk, pos) ?? return .None
+            .Some((g, 0u64, pos + 16u64))
+        }
+        0x10u8 => {
+            let sz = match sized_len { .Some(n) => n, .None => 8u64 }
+            if sz == 4u64 {
+                let v = read_u32_le(chunk, pos) ?? return .None
+                .Some((hex_u32(v), 0u64, pos + 4u64))
+            } else if sz == 8u64 {
+                let v = read_u64_le(chunk, pos) ?? return .None
+                .Some((hex_u64(v), 0u64, pos + 8u64))
+            } else {
+                .None
+            }
+        }
+        0x11u8 => {
+            let ft = read_u64_le(chunk, pos) ?? return .None
+            .Some((format_filetime_iso(ft), ft, pos + 8u64))
+        }
+        0x12u8 => {
+            let s = format_systemtime_iso(chunk, pos) ?? return .None
+            let ft = parse_iso_to_filetime(s) ?? 0u64
+            .Some((s, ft, pos + 16u64))
+        }
+        0x13u8 => {
+            let (sid, slen) = decode_sid(chunk, pos) ?? return .None
+            .Some((sid, 0u64, pos + slen))
+        }
+        0x14u8 => {
+            let v = read_u32_le(chunk, pos) ?? return .None
+            .Some((hex_u32(v), 0u64, pos + 4u64))
+        }
+        0x15u8 => {
+            let v = read_u64_le(chunk, pos) ?? return .None
+            .Some((hex_u64(v), 0u64, pos + 8u64))
+        }
+        _ => .None
+    }
+}
+
+fn contains_u64(xs: [u64], needle: u64) -> bool {
+    for x in xs {
+        if x == needle { return true }
+    }
+    false
+}
+
+// Decodes a BinXML fragment into `builder`.
+// Returns Result<next_pos, error_reason>.
+priv fn decode_binxml_fragment(
+    chunk: [u8],
+    start: u64,
+    max_end: u64,
+    is_sub: bool,
+    is_slack: bool,
+    subs: [SubVal],
+    depth: u64,
+    mut active_tpls: Vec<u64>,
+    mut budget: DecodeBudget,
+    mut builder: EventBuilder,
+) -> Result<u64, str> {
+    if depth > MAX_BINXML_DEPTH {
+        budget.binxml_depth_blocks += 1u64
+        return .Err("binxml depth exceeded")
+    }
+    let limit = if max_end <= chunk.len() { max_end } else { chunk.len() }
+    let pos = start
+
+    loop {
+        if pos >= limit {
+            return .Ok(pos)
+        }
+        budget.emitted_tokens += 1u64
+        if budget.emitted_tokens > MAX_EXPANDED_TOKENS {
+            budget.template_budget_blocks += 1u64
+            return .Err("template expansion token limit exceeded")
+        }
+        let raw_tok = chunk[pos]
+        pos += 1u64
+        let tok = raw_tok & 0x0Fu8
+        let has_more = (raw_tok & 0x40u8) != 0u8
+
+        match tok {
+            0x00u8 => {
+                // EndOfStream
+                return .Ok(pos)
+            }
+            0x0Fu8 => {
+                // FragmentHeader: major(1), minor(1), flags(1)
+                if pos + 3u64 > limit {
+                    return .Err("truncated fragment header")
+                }
+                pos += 3u64
+            }
+            0x01u8 => {
+                // OpenStartElement
+                let p_save = pos
+                if !is_sub {
+                    if pos + 2u64 > limit { return .Err("truncated dep_id") }
+                    pos += 2u64
+                }
+                let data_size = match read_u32_le(chunk, pos) {
+                    .Some(v) => v.to_u64()
+                    .None => return .Err("truncated element data_size")
+                }
+                pos += 4u64
+                // Heuristic recovery when dep_id is unexpectedly omitted
+                if !is_sub && data_size >= chunk.len() {
+                    pos = p_save
+                    if pos + 4u64 > limit { return .Err("truncated element data_size retry") }
+                    pos += 4u64
+                }
+                let (name, np) = match read_binxml_name(chunk, pos) {
+                    .Some(pair) => pair
+                    .None => return .Err("invalid element name ref")
+                }
+                pos = np
+                if has_more {
+                    if pos + 4u64 > limit { return .Err("truncated attr_list_size") }
+                    pos += 4u64
+                }
+                builder_open_element(mut builder, name)
+            }
+            0x02u8 => {
+                builder_close_start(mut builder)
+            }
+            0x03u8 => {
+                builder_close_empty(mut builder)
+            }
+            0x04u8 => {
+                builder_close_element(mut builder)
+            }
+            0x05u8 => {
+                let vtype = match read_u8_at(chunk, pos) {
+                    .Some(v) => v
+                    .None => return .Err("truncated value type")
+                }
+                pos += 1u64
+                if vtype == 0x21u8 {
+                    let np = decode_binxml_fragment(chunk, pos, limit, true, is_slack, subs, depth + 1u64, mut active_tpls, mut budget, mut builder)?
+                    pos = np
+                } else {
+                    let (txt, ft, np) = match decode_value(chunk, pos, vtype, .None) {
+                        .Some(t) => t
+                        .None => return .Err("invalid value variant ${vtype}")
+                    }
+                    pos = np
+                    builder_text(mut builder, txt, ft)
+                }
+            }
+            0x06u8 => {
+                // Attribute
+                let (name, np) = match read_binxml_name(chunk, pos) {
+                    .Some(pair) => pair
+                    .None => return .Err("invalid attribute name ref")
+                }
+                pos = np
+                builder_attr_name(mut builder, name)
+            }
+            0x07u8 => {
+                // CDATA section
+                let char_len = match read_u16_le(chunk, pos) {
+                    .Some(v) => v.to_u64()
+                    .None => return .Err("truncated cdata len")
+                }
+                pos += 2u64
+                let txt = match decode_utf16le_chars(chunk, pos, char_len) {
+                    .Some(s) => s
+                    .None => return .Err("truncated cdata body")
+                }
+                pos += char_len * 2u64
+                builder_text(mut builder, txt, 0u64)
+            }
+            0x08u8 => {
+                // CharRef
+                let cp = match read_u16_le(chunk, pos) {
+                    .Some(v) => v.to_u32()
+                    .None => return .Err("truncated charref")
+                }
+                pos += 2u64
+                let buf = std.bytes.Bytes.with_capacity(4u64)
+                push_utf8_codepoint(mut buf, cp)
+                let s = std.text.from_utf8_lossy(buf.view_of())
+                builder_text(mut builder, s, 0u64)
+            }
+            0x09u8 => {
+                // EntityRef
+                let (name, np) = match read_binxml_name(chunk, pos) {
+                    .Some(pair) => pair
+                    .None => return .Err("invalid entity ref")
+                }
+                pos = np
+                let resolved = match name {
+                    "amp" => "&"
+                    "lt" => "<"
+                    "gt" => ">"
+                    "quot" => "\""
+                    "apos" => "'"
+                    _ => "&${name};"
+                }
+                builder_text(mut builder, resolved, 0u64)
+            }
+            0x0Au8 => {
+                // PITarget
+                let (_, np) = match read_binxml_name(chunk, pos) {
+                    .Some(pair) => pair
+                    .None => return .Err("invalid pi target")
+                }
+                pos = np
+            }
+            0x0Bu8 => {
+                // PIData
+                let char_len = match read_u16_le(chunk, pos) {
+                    .Some(v) => v.to_u64()
+                    .None => return .Err("truncated pi data len")
+                }
+                pos += 2u64
+                if pos + char_len * 2u64 > limit { return .Err("truncated pi data") }
+                pos += char_len * 2u64
+            }
+            0x0Cu8 => {
+                // TemplateInstance
+                budget.template_expansions += 1u64
+                if budget.template_expansions > MAX_TEMPLATE_EXPANSIONS {
+                    budget.template_budget_blocks += 1u64
+                    return .Err("template expansion limit exceeded")
+                }
+                if depth + 1u64 > MAX_TEMPLATE_DEPTH {
+                    budget.binxml_depth_blocks += 1u64
+                    return .Err("template nesting depth exceeded")
+                }
+                if pos + 9u64 > limit { return .Err("truncated template instance") }
+                let _resident = chunk[pos]
+                let tpl_id_prefix = read_u32_le(chunk, pos + 1u64) ?? 0u32
+                let tpl_def_off = (read_u32_le(chunk, pos + 5u64) ?? 0u32).to_u64()
+                pos += 9u64
+
+                // Stale template reference guard for slack records (compare first DWORD of template GUID)
+                if is_slack {
+                    if tpl_def_off + 8u64 > chunk.len() {
+                        return .Err("stale template offset in slack")
+                    }
+                    let def_id_prefix = read_u32_le(chunk, tpl_def_off + 4u64) ?? 0u32
+                    if def_id_prefix != tpl_id_prefix {
+                        return .Err("stale template GUID mismatch in slack")
+                    }
+                }
+
+                // If definition sits inline right after the offset, skip over its header+body.
+                if tpl_def_off == pos {
+                    if pos + 24u64 > limit { return .Err("truncated inline template def") }
+                    let inline_sz = (read_u32_le(chunk, pos + 20u64) ?? 0u32).to_u64()
+                    if inline_sz > limit - (pos + 24u64) { return .Err("oversized inline template def") }
+                    pos = pos + 24u64 + inline_sz
+                }
+
+                // Read substitution array
+                let sub_count = match read_u32_le(chunk, pos) {
+                    .Some(v) => v.to_u64()
+                    .None => return .Err("truncated substitution count")
+                }
+                pos += 4u64
+                let rem_bytes = if limit > pos { limit - pos } else { 0u64 }
+                if sub_count > rem_bytes / 4u64 {
+                    return .Err("oversized substitution count")
+                }
+                let desc_sizes: Vec<u64> = Vec.with_capacity<u64>(sub_count)
+                let desc_types: Vec<u8> = Vec.with_capacity<u8>(sub_count)
+                for _ in 0u64..sub_count {
+                    let sz = (read_u16_le(chunk, pos) ?? 0u16).to_u64()
+                    let vt = read_u8_at(chunk, pos + 2u64) ?? 0u8
+                    pos += 4u64
+                    desc_sizes.push(sz)
+                    desc_types.push(vt)
+                }
+
+                let child_subs: Vec<SubVal> = Vec.with_capacity<SubVal>(sub_count)
+                for si in 0u64..sub_count {
+                    let sz = desc_sizes[si]
+                    let vt = desc_types[si]
+                    let before = pos
+                    if sz > limit - before {
+                        return .Err("substitution exceeds fragment")
+                    }
+                    if vt == 0x00u8 {
+                        child_subs.push(SubVal { vtype: vt, text: "", raw_filetime: 0u64, start_off: before, size: sz, is_binxml: false, is_null: true })
+                        pos = before + sz
+                    } else if vt == 0x21u8 {
+                        child_subs.push(SubVal { vtype: vt, text: "", raw_filetime: 0u64, start_off: before, size: sz, is_binxml: true, is_null: false })
+                        pos = before + sz
+                    } else {
+                        match decode_value(chunk, before, vt, .Some(sz)) {
+                            .Some((txt, ft, _)) => {
+                                child_subs.push(SubVal { vtype: vt, text: txt, raw_filetime: ft, start_off: before, size: sz, is_binxml: false, is_null: false })
+                            }
+                            .None => {
+                                child_subs.push(SubVal { vtype: vt, text: "", raw_filetime: 0u64, start_off: before, size: sz, is_binxml: false, is_null: true })
+                            }
+                        }
+                        pos = before + sz
+                    }
+                }
+
+                // Cycle guard on active template offsets
+                if contains_u64(active_tpls.view_of(), tpl_def_off) {
+                    budget.cycle_stops += 1u64
+                    return .Err("cyclic template reference")
+                }
+                if tpl_def_off + 24u64 > chunk.len() || tpl_def_off > chunk.len() {
+                    return .Err("template def out of bounds")
+                }
+                let body_sz = (read_u32_le(chunk, tpl_def_off + 20u64) ?? 0u32).to_u64()
+                let body_start = tpl_def_off + 24u64
+                if body_sz > chunk.len() - body_start {
+                    return .Err("template body out of bounds")
+                }
+                active_tpls.push(tpl_def_off)
+                let res = decode_binxml_fragment(
+                    chunk,
+                    body_start,
+                    body_start + body_sz,
+                    false,
+                    is_slack,
+                    child_subs.view_of(),
+                    depth + 1u64,
+                    mut active_tpls,
+                    mut budget,
+                    mut builder,
+                )
+                let _ = try { active_tpls.pop()? } catch { std.NotFound { .. } => 0u64 }
+                match res {
+                    .Ok(_) => {}
+                    .Err(e) => return .Err(e)
+                }
+            }
+            0x0Du8 => {
+                // NormalSubstitution
+                if pos + 3u64 > limit { return .Err("truncated normal sub") }
+                let idx = (read_u16_le(chunk, pos) ?? 0u16).to_u64()
+                pos += 3u64
+                if idx < subs.len() {
+                    let sv = subs[idx]
+                    if sv.is_binxml {
+                        let res = decode_binxml_fragment(
+                            chunk,
+                            sv.start_off,
+                            sv.start_off + sv.size,
+                            true,
+                            is_slack,
+                            subs,
+                            depth + 1u64,
+                            mut active_tpls,
+                            mut budget,
+                            mut builder,
+                        )
+                        match res {
+                            .Ok(_) => {}
+                            .Err(e) => return .Err(e)
+                        }
+                    } else if !sv.is_null {
+                        builder_text(mut builder, sv.text, sv.raw_filetime)
+                    }
+                }
+            }
+            0x0Eu8 => {
+                // Optional/ConditionalSubstitution
+                if pos + 3u64 > limit { return .Err("truncated optional sub") }
+                let idx = (read_u16_le(chunk, pos) ?? 0u16).to_u64()
+                pos += 3u64
+                if idx < subs.len() {
+                    let sv = subs[idx]
+                    if !sv.is_null {
+                        if sv.is_binxml {
+                            let res = decode_binxml_fragment(
+                                chunk,
+                                sv.start_off,
+                                sv.start_off + sv.size,
+                                true,
+                                is_slack,
+                                subs,
+                                depth + 1u64,
+                                mut active_tpls,
+                                mut budget,
+                                mut builder,
+                            )
+                            match res {
+                                .Ok(_) => {}
+                                .Err(e) => return .Err(e)
+                            }
+                        } else {
+                            builder_text(mut builder, sv.text, sv.raw_filetime)
+                        }
+                    }
+                }
+            }
+            _ => {
+                return .Err("unknown binxml token ${raw_tok}")
+            }
+        }
+    }
+}
+
+pub fn decode_record_binxml(
+    chunk: [u8],
+    payload_start: u64,
+    payload_end: u64,
+    chunk_index: u64,
+    file_offset: u64,
+    record_id: u64,
+    written_ft: u64,
+    provenance: RecordProvenance,
+    include_xml: bool,
+    mut budget: DecodeBudget,
+) -> Result<EvtxEvent, str> {
+    let builder = new_event_builder(chunk_index, file_offset, record_id, written_ft, provenance, include_xml)
+    let active_tpls: Vec<u64> = []
+    let empty_subs: Vec<SubVal> = []
+    decode_binxml_fragment(
+        chunk,
+        payload_start,
+        payload_end,
+        false,
+        provenance == .Slack,
+        empty_subs.view_of(),
+        0u64,
+        mut active_tpls,
+        mut budget,
+        mut builder,
+    )?
+    if builder.include_xml {
+        builder.ev.xml = std.text.from_utf8_lossy(builder.xml_buf.view_of())
+    }
+    .Ok(builder.ev)
+}

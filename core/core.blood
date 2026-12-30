@@ -1,0 +1,59 @@
+// Unified pure-Blood facade for blood-evtx (deps: [], caps: []).
+
+pub const VERSION: str = "0.1.0"
+
+pub fn render_report(report: ScanReport, fmt: str) -> Result<str, str> {
+    let f = std.text.ascii_lower_str(fmt.trim())
+    match f {
+        "summary" => .Ok(emit_summary(report))
+        "text" => .Ok(emit_summary(report))
+        "json" => .Ok(emit_report_json(report))
+        "jsonl" => .Ok(emit_jsonl(report))
+        "csv" => .Ok(emit_csv(report))
+        "sarif" => .Ok(emit_sarif(report))
+        "xml" => .Ok(emit_xml(report))
+        "timeline" => .Ok(emit_timeline_md(report))
+        "md" => .Ok(emit_timeline_md(report))
+        "anomalies" => .Ok(emit_anomalies_json(report))
+        _ => .Err("unsupported format '$fmt' (expected summary|json|jsonl|csv|sarif|xml|timeline|anomalies)")
+    }
+}
+
+pub fn analyze_bytes_with_rules(
+    bytes: [u8],
+    source_name: str,
+    opts: AnalyzeOptions,
+    extra_sigma_rules: [SigmaRule],
+) -> ScanReport {
+    let rules = load_builtin_sigma_rules()
+    for er in extra_sigma_rules {
+        rules.push(er.clone())
+    }
+    let report = parse_evtx_bytes(bytes, source_name, opts)
+    report.rules_loaded = rules.len()
+
+    check_file_header_anomalies(report.file_header, mut report.anomalies)
+    for ch in report.chunks {
+        check_chunk_anomalies(ch, mut report.anomalies)
+    }
+    check_event_anomalies(report.events.view_of(), opts.timestomp_skew_secs, mut report.anomalies, mut report.stats)
+
+    if opts.run_sigma {
+        let hits = run_sigma_rules(rules.view_of(), report.events.view_of())
+        for h in hits {
+            report.sigma_hits.push(h.clone())
+        }
+    }
+    report
+}
+
+pub fn analyze_evtx_single(bytes: [u8], source_name: str, fmt: str, carve_slack: bool) -> str {
+    let opts = default_options()
+    opts.carve_slack = carve_slack
+    opts.include_xml = (fmt == "xml")
+    let report = analyze_bytes_with_rules(bytes, source_name, opts, [])
+    match render_report(report, fmt) {
+        .Ok(s) => s
+        .Err(e) => "{\"error\":\"$e\"}"
+    }
+}

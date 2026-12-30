@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:;">
+<title>blood-evtx v0.1.0 — Offline Zero-Import EVTX Forensics Workbench</title>
+<style>
+  :root { --bg:#0d1117; --panel:#161b22; --line:#30363d; --fg:#e6edf3; --dim:#8b949e; --accent:#f85149; --ok:#3fb950; --warn:#d29922; --hi:#ff7b72; --blue:#58a6ff; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; background:var(--bg); color:var(--fg); }
+  header { padding:14px 20px; border-bottom:1px solid var(--line); display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; background:var(--panel); }
+  .brand { font-size:16px; font-weight:700; display:flex; align-items:center; gap:10px; }
+  .badge { font-size:11px; padding:2px 8px; border-radius:999px; border:1px solid var(--line); color:var(--dim); }
+  .badge.ok { border-color:var(--ok); color:var(--ok); }
+  main { max-width:1280px; margin:0 auto; padding:18px 20px 40px; }
+  .drop { border:2px dashed var(--line); border-radius:10px; padding:26px; text-align:center; background:var(--panel); cursor:pointer; transition:border-color .15s; }
+  .drop.over, .drop:hover { border-color:var(--blue); }
+  .drop input { display:none; }
+  .status { margin-top:10px; color:var(--dim); font-size:12px; }
+  .kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(145px,1fr)); gap:10px; margin:16px 0; }
+  .kpi { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:10px 12px; }
+  .kpi .lbl { color:var(--dim); font-size:11px; }
+  .kpi .val { font-size:20px; font-weight:700; margin-top:2px; }
+  .tabs { display:flex; flex-wrap:wrap; gap:6px; border-bottom:1px solid var(--line); margin:16px 0 12px; padding-bottom:8px; }
+  button.tab, button.btn { background:var(--panel); color:var(--fg); border:1px solid var(--line); border-radius:6px; padding:6px 12px; font:inherit; cursor:pointer; }
+  button.tab.active { border-color:var(--blue); color:var(--blue); background:#1f2937; }
+  button.btn:hover { border-color:var(--blue); }
+  .toolbar { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:10px; align-items:center; }
+  input.search, select.sel { background:var(--bg); color:var(--fg); border:1px solid var(--line); border-radius:6px; padding:6px 10px; font:inherit; }
+  table { width:100%; border-collapse:collapse; font-size:12px; background:var(--panel); border:1px solid var(--line); }
+  th, td { text-align:left; padding:7px 9px; border-bottom:1px solid var(--line); vertical-align:top; word-break:break-word; }
+  th { color:var(--dim); position:sticky; top:0; background:#1c2128; }
+  .sev { padding:1px 6px; border-radius:4px; font-size:11px; font-weight:700; text-transform:uppercase; }
+  .sev.critical { background:#490202; color:#ff7b72; }
+  .sev.high { background:#4a2600; color:#f0883e; }
+  .sev.medium { background:#3b2f00; color:#d29922; }
+  .sev.low, .sev.informational { background:#1f2937; color:var(--blue); }
+  .prov { padding:1px 6px; border-radius:4px; font-size:11px; border:1px solid var(--line); }
+  .prov.slack { border-color:var(--warn); color:var(--warn); }
+  pre.out { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:12px; overflow:auto; max-height:520px; white-space:pre-wrap; font-size:12px; }
+  .hidden { display:none !important; }
+  footer { color:var(--dim); font-size:11px; margin-top:26px; border-top:1px solid var(--line); padding-top:10px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">blood-evtx <span class="badge">v0.1.0</span> <span class="badge ok" id="wasmBadge">loading wasm...</span></div>
+  <div><span class="badge">0 WASM imports</span> <span class="badge">caps: [] core</span> <span class="badge">100% offline</span></div>
+</header>
+<main>
+  <label class="drop" id="dropZone">
+    <input type="file" id="fileInput" accept=".evtx,.bin,*/*">
+    <div><strong>Drop a Windows <code>.evtx</code> file here</strong> or click to browse</div>
+    <div class="status" id="status">Zero bytes leave your browser. Executes freestanding zero-import <code>blood-evtx.wasm</code> locally.</div>
+  </label>
+
+  <div class="kpis hidden" id="kpis"></div>
+
+  <div class="tabs hidden" id="tabs">
+    <button class="tab active" data-tab="overview">Overview</button>
+    <button class="tab" data-tab="sigma">Sigma Hits</button>
+    <button class="tab" data-tab="events">Events</button>
+    <button class="tab" data-tab="slack">Slack Carved</button>
+    <button class="tab" data-tab="anomalies">Tamper Anomalies</button>
+    <button class="tab" data-tab="export">Export</button>
+  </div>
+
+  <section id="panel-overview"></section>
+  <section id="panel-sigma" class="hidden"></section>
+  <section id="panel-events" class="hidden"></section>
+  <section id="panel-slack" class="hidden"></section>
+  <section id="panel-anomalies" class="hidden"></section>
+  <section id="panel-export" class="hidden"></section>
+
+  <footer>
+    blood-evtx — Pure Blood <code>0.0.27</code> (<code>deps: []</code>, <code>caps: []</code> core; 0-import <code>wasm32</code>). Pre-alpha forensic workbench; verify acquisition hashes independently. Strict CSP, zero external requests.
+  </footer>
+</main>
+<script>
+(() => {
+  "use strict";
+  let wasmModule = null;
+  let lastBytes = null;
+  let lastName = "upload.evtx";
+  let lastReport = null;
+
+  const $ = id => document.getElementById(id);
+  const esc = s => String(s ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
+
+  async function initWasm() {
+    const resp = await fetch("./blood-evtx.wasm");
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const bytes = await resp.arrayBuffer();
+    const mod = await WebAssembly.compile(bytes);
+    const imports = WebAssembly.Module.imports(mod);
+    if (imports.length !== 0) throw new Error(`Expected 0 imports, got ${imports.length}`);
+    wasmModule = mod;
+    $("wasmBadge").textContent = `ready (${(bytes.byteLength/1024).toFixed(0)} KiB, 0 imports)`;
+  }
+
+  function callWasm(inputU8, filename, fmt) {
+    if (!wasmModule) throw new Error("WASM module not loaded yet");
+    // Fresh instance per call prevents post-trap retirement state corruption.
+    const inst = new WebAssembly.Instance(wasmModule, {});
+    const w = inst.exports;
+    if (typeof w.__wasm_call_ctors === "function") w.__wasm_call_ctors();
+    const enc = new TextEncoder();
+    const dec = new TextDecoder();
+    const fnU8 = enc.encode(filename);
+    const fmU8 = enc.encode(fmt);
+    const inLen = Math.max(1, inputU8.length);
+    const fnLen = Math.max(1, fnU8.length);
+    const fmLen = Math.max(1, fmU8.length);
+    const inP = w.blood_alloc(inLen, 16) >>> 0;
+    const fnP = w.blood_alloc(fnLen, 16) >>> 0;
+    const fmP = w.blood_alloc(fmLen, 16) >>> 0;
+    let outCap = Math.max(131072, inputU8.length * 4);
+    let outP = w.blood_alloc(outCap, 16) >>> 0;
+    let trapped = false;
+    try {
+      new Uint8Array(w.memory.buffer, inP, inputU8.length).set(inputU8);
+      new Uint8Array(w.memory.buffer, fnP, fnU8.length).set(fnU8);
+      new Uint8Array(w.memory.buffer, fmP, fmU8.length).set(fmU8);
+      let n = w.bevtx_analyze(inP, inputU8.length, fnP, fnU8.length, fmP, fmU8.length, outP, outCap);
+      if (n < 0) {
+        const needed = -n;
+        w.blood_free(outP, outCap);
+        outCap = needed + 64;
+        outP = w.blood_alloc(outCap, 16) >>> 0;
+        n = w.bevtx_analyze(inP, inputU8.length, fnP, fnU8.length, fmP, fmU8.length, outP, outCap);
+      }
+      if (n < 0) throw new Error(`Buffer overflow rc=${n}`);
+      return dec.decode(new Uint8Array(w.memory.buffer, outP, n));
+    } catch (e) {
+      trapped = true;
+      throw e;
+    } finally {
+      if (!trapped) {
+        w.blood_free(inP, inLen);
+        w.blood_free(fnP, fnLen);
+        w.blood_free(fmP, fmLen);
+        w.blood_free(outP, outCap);
+      }
+    }
+  }
+
+  function renderAll(rep) {
+    lastReport = rep;
+    $("kpis").classList.remove("hidden");
+    $("tabs").classList.remove("hidden");
+    const st = rep.stats;
+    const kpiItems = [
+      ["Header CRC32", rep.file_header.checksum_ok ? "OK" : "FAIL"],
+      ["Chunks", `${st.valid_chunks}/${st.total_chunks}`],
+      ["Allocated", st.allocated_records],
+      ["Slack Carved", st.slack_records],
+      ["Sigma Hits", rep.sigma_hits.length],
+      ["Anomalies", rep.anomalies.length],
+      ["Log Clears", st.log_clear_events],
+      ["Guards (776/D/C)", `${st.template_budget_blocks}/${st.binxml_depth_blocks}/${st.cycle_stops}`],
+    ];
+    $("kpis").innerHTML = kpiItems.map(([l,v]) => `<div class="kpi"><div class="lbl">${esc(l)}</div><div class="val">${esc(v)}</div></div>`).join("");
+
+    // Overview
+    const h = rep.file_header;
+    const chunkRows = rep.chunks.map(c => `<tr><td>${c.index}</td><td>${c.offset}</td><td>${c.valid_magic?"ok":"INVALID"}</td><td>${c.header_crc_ok?"ok":"BAD"}</td><td>${c.events_crc_ok?"ok":"BAD"}</td><td>${c.first_record_id}..${c.last_record_id}</td><td>${c.free_space_offset}</td><td>${c.allocated}</td><td>${c.slack}</td><td>${c.errors}</td></tr>`).join("");
+    $("panel-overview").innerHTML = `
+      <pre class="out">Source: ${esc(rep.source)}  Size: ${h.file_size} bytes  Format: v${h.major_version}.${h.minor_version}  Dirty: ${h.is_dirty}  Trailing: ${h.trailing_bytes}
+Header CRC32: stored=${esc(h.stored_checksum)} computed=${esc(h.computed_checksum)} (${h.checksum_ok ? "MATCH" : "MISMATCH"})
+Rules loaded: ${st.rules_loaded}  Record errors: ${st.record_errors}  ID gaps: ${st.record_id_gaps}  Timestomp skew: ${st.timestomp_anomalies}</pre>
+      <table><thead><tr><th>Chunk</th><th>Offset</th><th>Magic</th><th>Hdr CRC</th><th>Evt CRC</th><th>RecordIDs</th><th>Free Off</th><th>Alloc</th><th>Slack</th><th>Errs</th></tr></thead><tbody>${chunkRows}</tbody></table>`;
+
+    // Sigma Hits
+    const sRows = rep.sigma_hits.map(x => `<tr><td><span class="sev ${esc(x.level)}">${esc(x.level)}</span></td><td>${esc(x.title)}<div style="color:var(--dim)">${esc((x.tags||[]).join(" "))}</div></td><td>${esc(x.timestamp)}</td><td><span class="prov ${esc(x.provenance)}">${esc(x.provenance)}</span></td><td>${x.event_id}</td><td>${esc(x.channel)}</td><td>${esc(x.summary)}</td></tr>`).join("");
+    $("panel-sigma").innerHTML = sRows
+      ? `<table><thead><tr><th>Level</th><th>Rule / MITRE</th><th>Timestamp</th><th>Prov</th><th>EID</th><th>Channel</th><th>Summary</th></tr></thead><tbody>${sRows}</tbody></table>`
+      : `<div class="status">No Sigma v2 rule matches.</div>`;
+
+    // Events + search
+    renderEventsTable(rep.events, "panel-events", true);
+    renderEventsTable(rep.events.filter(e => e.provenance === "slack" || e.provenance === "recovered"), "panel-slack", false);
+
+    // Anomalies
+    const aRows = rep.anomalies.map(a => `<tr><td><span class="sev ${esc(a.severity)}">${esc(a.severity)}</span></td><td>${esc(a.rule_id)}</td><td>${a.chunk_index}</td><td>${a.record_id}</td><td>${a.file_offset}</td><td>${esc(a.message)}</td><td>${esc(a.evidence)}</td></tr>`).join("");
+    $("panel-anomalies").innerHTML = aRows
+      ? `<table><thead><tr><th>Sev</th><th>Rule</th><th>Chunk</th><th>RecID</th><th>Offset</th><th>Message</th><th>Evidence</th></tr></thead><tbody>${aRows}</tbody></table>`
+      : `<div class="status">No integrity or anti-forensic anomalies detected.</div>`;
+
+    // Export
+    $("panel-export").innerHTML = `
+      <div class="toolbar">
+        <button class="btn" data-fmt="json">JSON Report</button>
+        <button class="btn" data-fmt="jsonl">JSONL Events</button>
+        <button class="btn" data-fmt="csv">CSV (CWE-1236 Safe)</button>
+        <button class="btn" data-fmt="sarif">SARIF 2.1.0</button>
+        <button class="btn" data-fmt="timeline">Timeline Markdown</button>
+        <button class="btn" data-fmt="xml">Event XML</button>
+        <button class="btn" id="dlBtn">Download</button>
+      </div>
+      <pre class="out" id="exportOut">Select an export format above to generate offline via blood-evtx.wasm.</pre>`;
+    let currentExport = { fmt: "json", text: "" };
+    $("panel-export").querySelectorAll("button[data-fmt]").forEach(btn => {
+      btn.onclick = () => {
+        const fmt = btn.dataset.fmt;
+        const txt = callWasm(lastBytes, lastName, fmt);
+        currentExport = { fmt, text: txt };
+        $("exportOut").textContent = txt.slice(0, 100000) + (txt.length > 100000 ? "\n... (truncated preview; Download saves full output)" : "");
+      };
+    });
+    $("dlBtn").onclick = () => {
+      if (!currentExport.text) currentExport.text = callWasm(lastBytes, lastName, currentExport.fmt);
+      const ext = currentExport.fmt === "timeline" ? "md" : currentExport.fmt;
+      const blob = new Blob([currentExport.text], { type: "text/plain;charset=utf-8" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `${lastName}.${ext}`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    };
+  }
+
+  function renderEventsTable(evts, targetId, withSearch) {
+    const container = $(targetId);
+    const filter = q => {
+      const ql = q.trim().toLowerCase();
+      const rows = evts.filter(e => !ql || `${e.event_id} ${e.channel} ${e.computer} ${JSON.stringify(e.event_data)}`.toLowerCase().includes(ql)).slice(0, 300);
+      const html = rows.map(e => `<tr><td>${e.record_id}</td><td><span class="prov ${esc(e.provenance)}">${esc(e.provenance)}</span></td><td>${esc(e.time_created || e.written_time)}</td><td>${e.event_id}</td><td>${esc(e.channel)}</td><td>${esc(e.computer)}</td><td>${esc(Object.entries(e.event_data || {}).slice(0,4).map(([k,v])=>`${k}=${v}`).join(" | "))}</td></tr>`).join("");
+      const tb = container.querySelector("tbody");
+      if (tb) tb.innerHTML = html || `<tr><td colspan="7" style="color:var(--dim)">No matching events.</td></tr>`;
+    };
+    container.innerHTML = (withSearch ? `<div class="toolbar"><input class="search" placeholder="Filter EventID, channel, computer, data..." style="min-width:300px"></div>` : "") +
+      `<table><thead><tr><th>RecID</th><th>Prov</th><th>Timestamp</th><th>EID</th><th>Channel</th><th>Computer</th><th>EventData (preview)</th></tr></thead><tbody></tbody></table>`;
+    filter("");
+    const inp = container.querySelector("input.search");
+    if (inp) inp.oninput = () => filter(inp.value);
+  }
+
+  function handleFile(file) {
+    if (!file) return;
+    lastName = file.name || "upload.evtx";
+    $("status").textContent = `Scanning ${lastName} (${(file.size/1024).toFixed(1)} KiB) locally in WASM...`;
+    file.arrayBuffer().then(ab => {
+      const t0 = performance.now();
+      lastBytes = new Uint8Array(ab);
+      const jsonText = callWasm(lastBytes, lastName, "json");
+      const rep = JSON.parse(jsonText);
+      const ms = (performance.now() - t0).toFixed(1);
+      $("status").textContent = `Scanned ${lastName} in ${ms} ms (0 network bytes, 0 WASM imports).`;
+      renderAll(rep);
+    }).catch(e => {
+      $("status").textContent = `Error: ${e.message}`;
+    });
+  }
+
+  $("tabs").addEventListener("click", ev => {
+    const btn = ev.target.closest("button.tab");
+    if (!btn) return;
+    const t = btn.dataset.tab;
+    document.querySelectorAll("button.tab").forEach(b => b.classList.toggle("active", b === btn));
+    ["overview","sigma","events","slack","anomalies","export"].forEach(k => {
+      $(`panel-${k}`).classList.toggle("hidden", k !== t);
+    });
+  });
+
+  const dz = $("dropZone");
+  dz.addEventListener("dragover", e => { e.preventDefault(); dz.classList.add("over"); });
+  dz.addEventListener("dragleave", () => dz.classList.remove("over"));
+  dz.addEventListener("drop", e => { e.preventDefault(); dz.classList.remove("over"); handleFile(e.dataTransfer.files[0]); });
+  $("fileInput").addEventListener("change", e => handleFile(e.target.files[0]));
+
+  initWasm().catch(e => { $("wasmBadge").textContent = `wasm err: ${e.message}`; });
+})();
+</script>
+</body>
+</html>
