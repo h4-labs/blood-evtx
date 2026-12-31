@@ -8,7 +8,7 @@ BIN = sys.argv[1]
 EVTX = sys.argv[2]
 
 reqs = [
-    {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}},
+    {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2026-07-28"}},
     {"jsonrpc": "2.0", "method": "notifications/initialized"},
     {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
     {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "evtx_info", "arguments": {"path": EVTX}}},
@@ -33,7 +33,8 @@ by_id = {m.get("id"): m for m in msgs}
 
 assert len(msgs) == 15, f"expected 15 responses, got {len(msgs)}: {lines}"
 assert by_id[1]["result"]["serverInfo"]["name"] == "blood-evtx"
-assert by_id[1]["result"]["serverInfo"]["version"] == "0.9.0"
+assert by_id[1]["result"]["serverInfo"]["version"] == "0.9.1"
+assert by_id[1]["result"]["protocolVersion"] == "2026-07-28"
 tools = [t["name"] for t in by_id[2]["result"]["tools"]]
 assert len(tools) == 9, f"expected 9 tools, got {tools}"
 

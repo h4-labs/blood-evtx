@@ -1,6 +1,6 @@
 # blood-evtx
 
-Zero-authority Windows EVTX parser, chunk-slack carver, anti-forensic tamper detector, process-tree reconstructor, stateful cross-event correlator (`EVTX-CORR-001..013`), and MITRE-tagged Sigma v2 engine (30 rules + ReDoS-proof Thompson NFA `|re`) written in pure **Blood `0.0.28`** (`deps: []`, `caps: []` core).
+Zero-authority Windows EVTX parser, chunk-slack carver, anti-forensic tamper detector, process-tree reconstructor, stateful cross-event correlator (`EVTX-CORR-001..015`), and MITRE-tagged Sigma v2 engine (30 rules + ReDoS-proof Thompson NFA `|re`) written in pure **Blood `0.0.28`** (`deps: []`, `caps: []` core).
 
 ## Why this architecture is unique
 
@@ -10,7 +10,7 @@ Zero-authority Windows EVTX parser, chunk-slack carver, anti-forensic tamper det
   - `chunk_walker`: `570` adversarial `(offset, record_size)` transitions verified strictly monotonic (`mutant_caught=true`).
   - `cache_cycles`: all `625` directed 4-node pointer graphs (`2,500` start states) verified terminating (`mutant_caught=true`).
   - `expansion_budget`: shallow DAG (Billion Laughs / CWE-776), wide-template, and depth-33 cases strictly bounded (`mutant_caught=true`).
-- **Freestanding zero-import WebAssembly workbench (`wasm/`):** compiles bit-for-bit reproducibly to `blood-evtx.wasm` (**0 host imports**, `553,974 B` raw), powering the 7-tab offline drag-and-drop workbench at [h4-labs.github.io/blood-evtx](https://h4-labs.github.io/blood-evtx/) (`web/index.html`, strict CSP, zero bytes leave the browser).
+- **Freestanding zero-import WebAssembly workbench (`wasm/`):** compiles bit-for-bit reproducibly to `blood-evtx.wasm` (**0 host imports**, `657,558 B` raw), powering the 7-tab offline drag-and-drop workbench at [h4-labs.github.io/blood-evtx](https://h4-labs.github.io/blood-evtx/) (`web/index.html`, strict CSP, zero bytes leave the browser).
 - **Forensic & defensive hardening:**
   - Pure-Blood IEEE 802.3 CRC32 verification for `ElfFile\0` headers and every `ElfChnk\0` header + events region.
   - Chunk-slack carving past `free_space_offset` with keyed `std.SecureMap` (SipHash-1-3) deduplication, stale-template GUID prefix validation, and readable `EventID`/`Channel` gating (`provenance: "allocated" | "slack" | "recovered"`).
@@ -23,16 +23,16 @@ Zero-authority Windows EVTX parser, chunk-slack carver, anti-forensic tamper det
 
 > **Note:** Blood `0.0.28` is pre-alpha and `blood-evtx` is pre-1.0 (`v0.x`). Always preserve original forensic images and verify acquisition hashes independently.
 
-## Verified metrics (`v0.9.0`)
+## Verified metrics (`v0.9.1`)
 
 | Metric | Value |
 | --- | --- |
-| Release binary (`blood-evtx`) | `782,912 B`, ELF64 PIE |
-| WebAssembly (`blood-evtx.wasm`) | `553,974 B` raw, **0 host imports**, reproducible SHA-256 `2fc291c46fd35b83e9718b3159568722dc31c62e3c14d6d53bc6668e4704bc63` |
+| Release binary (`blood-evtx`) | `879,104 B`, ELF64 PIE |
+| WebAssembly (`blood-evtx.wasm`) | `657,558 B` raw, **0 host imports**, reproducible SHA-256 `35a06b3e23dcf6f33903623866d90f2874f79b65734d0f254ab5d2fabb0db3a0` |
 | Compiler checks (`blood check`, `blood lint`) | `ok: check`, **`0` lint findings** (`0` errors, `0` warnings, `0` advice) |
-| Unit, formal model, and property tests | `22/22` pass (`blood test`, incl. `30` Sigma v2 rules, `EVTX-CORR-001..013`, ReDoS, `|re`, process tree, timeline sort) + `3/3` × `50` seeds (`150` cases) |
+| Unit, formal model, and property tests | `25/25` pass (`blood test`, incl. `30` Sigma v2 rules, `EVTX-CORR-001..015`, ReDoS, `|re`, process tree, timeline sort) + `3/3` × `50` seeds (`150` cases) |
 | Compile-time capability leak controls | `9/9` rejected with `service_wiring` |
-| MCP stdio test suite | `15/15` checks pass (**9** read-only tools, JSON-RPC errors `-32600/-32601/-32602/-32700`) |
+| MCP stdio test suite | `15/15` checks pass (protocol `2026-07-28`, **9** read-only tools, JSON-RPC errors `-32600/-32601/-32602/-32700`) |
 | Multi-host corpus throughput | `220` files (`53.28 MiB`) in `1.34s` (`39.9 MiB/s`), `0` errors; `55` stress files (`13.32 MiB`) in `0.24s` (`55.6 MiB/s`) |
 | Self-audit via `h4-labs/blood-sbom` | `blood_evtx_core`: `none/none`, `blood_evtx_wasm`: `none/none`, `blood_evtx`: `Env,Fs,Stdio` (`0` over-privileged) |
 
