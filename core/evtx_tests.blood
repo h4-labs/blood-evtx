@@ -565,3 +565,23 @@ test "v070 evtx correlation rules 010 (pth/explicit+net) and 011 (defender-off+p
     }
     assert c10 == 1u64 && c11 == 1u64
 }
+
+test "v080 evtx correlation rules 012 (audit-policy 4719+proc) and 013 (unsigned/sys driver+proc)" {
+    let evs: Vec<EvtxEvent> = [
+        mk_corr_ev(1u64, 4719u32, "Security", "WS20", "2026-12-31T04:00:01Z", [KeyValue { key: "SubcategoryGuid", value: "{0cce922b-69ae-11d9-bed3-505054503030}" }]),
+        mk_corr_ev(2u64, 4688u32, "Security", "WS20", "2026-12-31T04:00:02Z", [KeyValue { key: "NewProcessName", value: "cmd.exe" }]),
+        mk_corr_ev(3u64, 6u32, "Microsoft-Windows-Sysmon/Operational", "WS21", "2026-12-31T04:00:03Z", [KeyValue { key: "Signed", value: "false" }, KeyValue { key: "ImageLoaded", value: "C:\\tmp\\vuln.sys" }]),
+        mk_corr_ev(4u64, 1u32, "Microsoft-Windows-Sysmon/Operational", "WS21", "2026-12-31T04:00:04Z", [KeyValue { key: "Image", value: "C:\\tmp\\loader.exe" }]),
+        // Signed driver on WS22 must NOT fire EVTX-CORR-013
+        mk_corr_ev(5u64, 6u32, "Microsoft-Windows-Sysmon/Operational", "WS22", "2026-12-31T04:00:05Z", [KeyValue { key: "Signed", value: "true" }, KeyValue { key: "ImageLoaded", value: "C:\\Windows\\System32\\drivers\\disk.sys" }]),
+        mk_corr_ev(6u64, 1u32, "Microsoft-Windows-Sysmon/Operational", "WS22", "2026-12-31T04:00:06Z", [KeyValue { key: "Image", value: "C:\\Windows\\explorer.exe" }]),
+    ]
+    let corrs = correlate_events(evs.view_of(), [])
+    let c12: u64 = 0u64
+    let c13: u64 = 0u64
+    for c in corrs {
+        if c.rule_id == "EVTX-CORR-012" { c12 += 1u64 }
+        if c.rule_id == "EVTX-CORR-013" { c13 += 1u64 }
+    }
+    assert c12 == 1u64 && c13 == 1u64
+}
