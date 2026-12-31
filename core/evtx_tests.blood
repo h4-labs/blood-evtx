@@ -585,3 +585,23 @@ test "v080 evtx correlation rules 012 (audit-policy 4719+proc) and 013 (unsigned
     }
     assert c12 == 1u64 && c13 == 1u64
 }
+
+test "v090 evtx correlation rules 014 (WinRM/DCOM lateral) and 015 (SAM/NTDS hive dump)" {
+    let evs: Vec<EvtxEvent> = [
+        mk_corr_ev(1u64, 4624u32, "Security", "WS30", "2026-12-31T05:00:01Z", [KeyValue { key: "LogonType", value: "3" }, KeyValue { key: "IpAddress", value: "10.0.0.9" }]),
+        mk_corr_ev(2u64, 1u32, "Microsoft-Windows-Sysmon/Operational", "WS30", "2026-12-31T05:00:02Z", [KeyValue { key: "Image", value: "C:\\Windows\\System32\\wsmprovhost.exe" }, KeyValue { key: "CommandLine", value: "wsmprovhost.exe -Embedding" }]),
+        mk_corr_ev(3u64, 4663u32, "Security", "DC31", "2026-12-31T05:00:03Z", [KeyValue { key: "ObjectName", value: "C:\\Windows\\NTDS\\ntds.dit" }]),
+        mk_corr_ev(4u64, 4688u32, "Security", "DC31", "2026-12-31T05:00:04Z", [KeyValue { key: "NewProcessName", value: "cmd.exe" }, KeyValue { key: "CommandLine", value: "reg save hklm\\sam c:\\tmp\\s.hiv" }]),
+        // Benign Type 3 + notepad on WS32 must NOT fire EVTX-CORR-014
+        mk_corr_ev(5u64, 4624u32, "Security", "WS32", "2026-12-31T05:00:05Z", [KeyValue { key: "LogonType", value: "3" }, KeyValue { key: "IpAddress", value: "10.0.0.10" }]),
+        mk_corr_ev(6u64, 4688u32, "Security", "WS32", "2026-12-31T05:00:06Z", [KeyValue { key: "NewProcessName", value: "C:\\Windows\\notepad.exe" }, KeyValue { key: "CommandLine", value: "notepad.exe" }]),
+    ]
+    let corrs = correlate_events(evs.view_of(), [])
+    let c14: u64 = 0u64
+    let c15: u64 = 0u64
+    for c in corrs {
+        if c.rule_id == "EVTX-CORR-014" { c14 += 1u64 }
+        if c.rule_id == "EVTX-CORR-015" { c15 += 1u64 }
+    }
+    assert c14 == 1u64 && c15 == 1u64
+}

@@ -143,6 +143,24 @@ pub fn builtin_corr_rule_docs() -> Vec<RuleDoc> {
             description: "An unsigned Sysmon driver load (Event 6 with Signed!=true) or kernel service driver install (7045 with .sys ImagePath) coincided with process execution (4688 or Sysmon 1) on the same host."
             remediation: "Isolate the host, inspect the driver SHA-256 and signer against vulnerable-driver blocklists (LOLDrivers), and review parent process lineage."
         },
+        RuleDoc {
+            rule_id: "EVTX-CORR-014"
+            title: "Network Logon / Share Access Coupled With WinRM or DCOM Host Execution"
+            severity: .Critical
+            category: "correlation"
+            mitre_tags: ["attack.lateral-movement", "attack.t1021.003", "attack.t1021.006"]
+            description: "A network logon (4624 LogonType 3) or share access (5140/5145) coincided with WinRM (`wsmprovhost.exe`) or DCOM (`mmc.exe`/`scrcons.exe`/`dllhost.exe -embedding`) execution on the same host."
+            remediation: "Audit source IPs and accounts, enforce WinRM HTTPS + JEA and DCOM hardening, and isolate unexpected lateral-movement pivot hosts."
+        },
+        RuleDoc {
+            rule_id: "EVTX-CORR-015"
+            title: "Registry/NTDS Credential Hive Access or Dump Command Execution"
+            severity: .Critical
+            category: "correlation"
+            mitre_tags: ["attack.credential-access", "attack.t1003.002", "attack.t1003.003"]
+            description: "Sensitive credential hive access (`4656`/`4663` referencing SAM/SECURITY/SYSTEM/ntds.dit) or `reg save`/`ntdsutil` hive-dump command lines appeared on the same host as process execution."
+            remediation: "Rotate KRBTGT (twice), local admin, and machine/service credentials immediately; restrict registry and Volume Shadow Copy permissions."
+        },
     ]
 }
 
@@ -188,6 +206,10 @@ pub fn correlate_events(events: [EvtxEvent], anomalies: [Anomaly]) -> Vec<EvtxCo
     let audit_emitted: std.SecureMap<str, bool> = std.SecureMap.with_key(key)
     let drv_seen: std.SecureMap<str, str> = std.SecureMap.with_key(key)
     let drv_emitted: std.SecureMap<str, bool> = std.SecureMap.with_key(key)
+    let net3_seen: std.SecureMap<str, str> = std.SecureMap.with_key(key)
+    let dcom_emitted: std.SecureMap<str, bool> = std.SecureMap.with_key(key)
+    let hive_seen: std.SecureMap<str, str> = std.SecureMap.with_key(key)
+    let hive_emitted: std.SecureMap<str, bool> = std.SecureMap.with_key(key)
 
     let any_clear_anom = for a in anomalies {
         if a.rule_id == "EVTX-TAMPER-001" { break true }
@@ -294,6 +316,19 @@ pub fn correlate_events(events: [EvtxEvent], anomalies: [Anomaly]) -> Vec<EvtxCo
             let spath = corr_field(ev, "ImagePath")
             if std.text.ascii_lower_str(spath).contains(".sys") {
                 let _ = drv_seen.insert(host.clone(), "rec=${ev.record_id} event=7045 drv=$spath")
+            }
+        }
+        if ev.event_id == 4624u32 && corr_field(ev, "LogonType").trim() == "3" {
+            let sip = corr_field(ev, "IpAddress")
+            let _ = net3_seen.insert(host.clone(), "rec=${ev.record_id} event=4624 type=3 ip=$sip")
+        } else if ev.event_id == 5140u32 || ev.event_id == 5145u32 {
+            let sn = corr_field(ev, "ShareName")
+            let _ = net3_seen.insert(host.clone(), "rec=${ev.record_id} event=${ev.event_id} share=$sn")
+        }
+        if ev.event_id == 4656u32 || ev.event_id == 4663u32 {
+            let obj = std.text.ascii_lower_str(corr_field(ev, "ObjectName"))
+            if obj.contains("ntds.dit") || obj.contains("\\sam") || obj.contains("\\security") || obj.contains("\\system") {
+                let _ = hive_seen.insert(host.clone(), "rec=${ev.record_id} event=${ev.event_id} obj=$obj")
             }
         }
     }
@@ -470,6 +505,48 @@ pub fn correlate_events(events: [EvtxEvent], anomalies: [Anomaly]) -> Vec<EvtxCo
                     }
                 }
                 .None => {}
+            }
+            let img_chk = std.text.ascii_lower_str(corr_field(ev, if ev.event_id == 1u32 { "Image" } else { "NewProcessName" }))
+            let cmd_chk = std.text.ascii_lower_str(corr_field(ev, "CommandLine"))
+            let is_dcom_winrm = img_chk.contains("wsmprovhost.exe") || img_chk.contains("scrcons.exe") || (img_chk.contains("mmc.exe") && cmd_chk.contains("-embedding")) || (img_chk.contains("dllhost.exe") && cmd_chk.contains("-embedding"))
+            if is_dcom_winrm {
+                let n3_opt: Option<str> = try { .Some(net3_seen.get(host.clone())?) } catch { std.NotFound { .. } => .None }
+                let dc_done = try { dcom_emitted.get(host.clone())? } catch { std.NotFound { .. } => false }
+                match n3_opt {
+                    .Some(nref) => {
+                        if !dc_done {
+                            let _ = dcom_emitted.insert(host.clone(), true)
+                            out.push(EvtxCorrelation {
+                                rule_id: "EVTX-CORR-014"
+                                title: "Network Logon / Share Access Coupled With WinRM or DCOM Host Execution"
+                                severity: .Critical
+                                computer: host.clone()
+                                timestamp: ts.clone()
+                                tags: ["attack.lateral-movement", "attack.t1021.003", "attack.t1021.006"]
+                                evidence: ["net $nref", "proc rec=${ev.record_id} event=${ev.event_id} img=$img_chk"]
+                                summary: "Network logon/share access correlated with WinRM/DCOM host on '$host'"
+                            })
+                        }
+                    }
+                    .None => {}
+                }
+            }
+            let is_hive_cmd = (cmd_chk.contains("reg") && cmd_chk.contains("save") && (cmd_chk.contains("sam") || cmd_chk.contains("security") || cmd_chk.contains("system"))) || cmd_chk.contains("ntdsutil")
+            let hv_opt: Option<str> = try { .Some(hive_seen.get(host.clone())?) } catch { std.NotFound { .. } => .None }
+            let hv_done = try { hive_emitted.get(host.clone())? } catch { std.NotFound { .. } => false }
+            if (is_hive_cmd || hv_opt.is_some()) && !hv_done {
+                let _ = hive_emitted.insert(host.clone(), true)
+                let href = match hv_opt { .Some(h) => h, .None => "cmd=$cmd_chk" }
+                out.push(EvtxCorrelation {
+                    rule_id: "EVTX-CORR-015"
+                    title: "Registry/NTDS Credential Hive Access or Dump Command Execution"
+                    severity: .Critical
+                    computer: host.clone()
+                    timestamp: ts.clone()
+                    tags: ["attack.credential-access", "attack.t1003.002", "attack.t1003.003"]
+                    evidence: ["hive $href", "proc rec=${ev.record_id} event=${ev.event_id} img=$img_chk"]
+                    summary: "Registry/NTDS credential hive access or dump command on '$host'"
+                })
             }
         }
         let is_net = (ev.event_id == 3u32 && std.text.ascii_lower_str(ev.channel).contains("sysmon")) || ev.event_id == 5156u32
