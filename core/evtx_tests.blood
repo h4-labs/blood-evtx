@@ -523,3 +523,24 @@ test "v050 evtx correlation rules 006 (LogonType 9) and 007 (4768 AS-REP/RC4)" {
     }
     assert c6 == 1u64 && c7 == 1u64
 }
+
+
+test "v060 evtx correlation rules 008 (schtask+proc) and 009 (lsass+net)" {
+    let evs: Vec<EvtxEvent> = [
+        mk_corr_ev(1u64, 4698u32, "Security", "WS02", "2026-12-31T02:00:01Z", [KeyValue { key: "TaskName", value: "\\UpdateHelper" }]),
+        mk_corr_ev(2u64, 4688u32, "Security", "WS02", "2026-12-31T02:00:02Z", [KeyValue { key: "NewProcessName", value: "cmd.exe" }]),
+        mk_corr_ev(3u64, 10u32, "Microsoft-Windows-Sysmon/Operational", "WS03", "2026-12-31T02:00:03Z", [KeyValue { key: "SourceImage", value: "C:\\tmp\\d.exe" }, KeyValue { key: "TargetImage", value: "C:\\Windows\\System32\\lsass.exe" }]),
+        mk_corr_ev(4u64, 3u32, "Microsoft-Windows-Sysmon/Operational", "WS03", "2026-12-31T02:00:04Z", [KeyValue { key: "DestinationIp", value: "198.51.100.7" }]),
+        // Non-lsass target on WS04 must NOT fire EVTX-CORR-009
+        mk_corr_ev(5u64, 10u32, "Microsoft-Windows-Sysmon/Operational", "WS04", "2026-12-31T02:00:05Z", [KeyValue { key: "SourceImage", value: "C:\\app.exe" }, KeyValue { key: "TargetImage", value: "C:\\Windows\\System32\\notepad.exe" }]),
+        mk_corr_ev(6u64, 3u32, "Microsoft-Windows-Sysmon/Operational", "WS04", "2026-12-31T02:00:06Z", [KeyValue { key: "DestinationIp", value: "198.51.100.8" }]),
+    ]
+    let corrs = correlate_events(evs.view_of(), [])
+    let c8: u64 = 0u64
+    let c9: u64 = 0u64
+    for c in corrs {
+        if c.rule_id == "EVTX-CORR-008" { c8 += 1u64 }
+        if c.rule_id == "EVTX-CORR-009" { c9 += 1u64 }
+    }
+    assert c8 == 1u64 && c9 == 1u64
+}

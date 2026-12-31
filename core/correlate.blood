@@ -1,5 +1,5 @@
 // Pure-Blood stateful cross-event correlation engine for blood-evtx (deps: [], caps: []).
-// Implements EVTX-CORR-001..007 using keyed std.SecureMap (SipHash-1-3).
+// Implements EVTX-CORR-001..009 using keyed std.SecureMap (SipHash-1-3).
 
 fn corr_field(ev: EvtxEvent, name: str) -> str {
     for kv in ev.event_data {
@@ -89,6 +89,24 @@ pub fn builtin_corr_rule_docs() -> Vec<RuleDoc> {
             description: "Kerberos TGT request (EventID 4768) used PreAuthType=0 (no pre-authentication) or negotiated RC4 (0x17) for a non-machine account."
             remediation: "Re-enable Kerberos pre-authentication on all user accounts, enforce AES256 (0x12), and reset affected credentials."
         },
+        RuleDoc {
+            rule_id: "EVTX-CORR-008"
+            title: "Scheduled Task Created Coupled With Process Execution"
+            severity: .Critical
+            category: "correlation"
+            mitre_tags: ["attack.persistence", "attack.execution", "attack.t1053.005"]
+            description: "A scheduled task registration (Security 4698 or TaskScheduler 106) occurred on the same host alongside process execution (4688 or Sysmon 1)."
+            remediation: "Inspect the scheduled task XML/actions and parent account; remove unauthorized tasks and quarantine dropped payloads."
+        },
+        RuleDoc {
+            rule_id: "EVTX-CORR-009"
+            title: "LSASS Credential Access Coupled With Network Connection"
+            severity: .Critical
+            category: "correlation"
+            mitre_tags: ["attack.credential-access", "attack.t1003.001", "attack.exfiltration"]
+            description: "An LSASS handle/process-access event (Sysmon 10 or Security 4656/4663) coincided with outbound network activity (Sysmon 3 or Security 5156) on the same host."
+            remediation: "Isolate the host immediately, rotate privileged credentials and KRBTGT if domain-joined, enable LSA Protection (RunAsPPL), and capture memory/network evidence."
+        },
     ]
 }
 
@@ -122,6 +140,10 @@ pub fn correlate_events(events: [EvtxEvent], anomalies: [Anomaly]) -> Vec<EvtxCo
     let type9_seen: std.SecureMap<str, str> = std.SecureMap.with_key(key)
     let type9_emitted: std.SecureMap<str, bool> = std.SecureMap.with_key(key)
     let asrep_emitted: std.SecureMap<str, bool> = std.SecureMap.with_key(key)
+    let task_seen: std.SecureMap<str, str> = std.SecureMap.with_key(key)
+    let task_emitted: std.SecureMap<str, bool> = std.SecureMap.with_key(key)
+    let lsass_seen: std.SecureMap<str, str> = std.SecureMap.with_key(key)
+    let lsass_emitted: std.SecureMap<str, bool> = std.SecureMap.with_key(key)
 
     let any_clear_anom = for a in anomalies {
         if a.rule_id == "EVTX-TAMPER-001" { break true }
@@ -172,6 +194,15 @@ pub fn correlate_events(events: [EvtxEvent], anomalies: [Anomaly]) -> Vec<EvtxCo
             if lt == "9" {
                 let tu = corr_field(ev, "TargetUserName")
                 let _ = type9_seen.insert(host, "rec=${ev.record_id} user=$tu")
+            }
+        } else if ev.event_id == 4698u32 || (ev.event_id == 106u32 && std.text.ascii_lower_str(ev.channel).contains("taskscheduler")) {
+            let tname = corr_field(ev, "TaskName")
+            let _ = task_seen.insert(host, "rec=${ev.record_id} event=${ev.event_id} task=$tname")
+        } else if (ev.event_id == 10u32 && std.text.ascii_lower_str(ev.channel).contains("sysmon")) || ev.event_id == 4656u32 || ev.event_id == 4663u32 {
+            let target = std.text.ascii_lower_str(if ev.event_id == 10u32 { corr_field(ev, "TargetImage") } else { corr_field(ev, "ObjectName") })
+            if target.contains("lsass.exe") {
+                let src = if ev.event_id == 10u32 { corr_field(ev, "SourceImage") } else { corr_field(ev, "ProcessName") }
+                let _ = lsass_seen.insert(host, "rec=${ev.record_id} event=${ev.event_id} src=$src")
             }
         } else if ev.event_id == 4768u32 {
             let pa = corr_field(ev, "PreAuthType").trim()
@@ -272,6 +303,27 @@ pub fn correlate_events(events: [EvtxEvent], anomalies: [Anomaly]) -> Vec<EvtxCo
                 }
                 .None => {}
             }
+            let task_opt: Option<str> = try { .Some(task_seen.get(host.clone())?) } catch { std.NotFound { .. } => .None }
+            let task_done = try { task_emitted.get(host.clone())? } catch { std.NotFound { .. } => false }
+            match task_opt {
+                .Some(tref) => {
+                    if !task_done {
+                        let _ = task_emitted.insert(host.clone(), true)
+                        let img = corr_field(ev, if ev.event_id == 1u32 { "Image" } else { "NewProcessName" })
+                        out.push(EvtxCorrelation {
+                            rule_id: "EVTX-CORR-008"
+                            title: "Scheduled Task Created Coupled With Process Execution"
+                            severity: .Critical
+                            computer: host.clone()
+                            timestamp: ts.clone()
+                            tags: ["attack.persistence", "attack.execution", "attack.t1053.005"]
+                            evidence: ["schtask $tref", "proc rec=${ev.record_id} event=${ev.event_id} img=$img"]
+                            summary: "Scheduled task creation correlated with process execution on '$host'"
+                        })
+                    }
+                }
+                .None => {}
+            }
             let has_clr = clr_opt.is_some() || any_clear_anom
             if has_clr && !clr_done {
                 let _ = clear_emitted.insert(host.clone(), true)
@@ -287,6 +339,30 @@ pub fn correlate_events(events: [EvtxEvent], anomalies: [Anomaly]) -> Vec<EvtxCo
                     evidence: ["clear $cref", "proc rec=${ev.record_id} event=${ev.event_id} img=$img"]
                     summary: "Log clear correlated with process execution on '$host'"
                 })
+            }
+        }
+        let is_net = (ev.event_id == 3u32 && std.text.ascii_lower_str(ev.channel).contains("sysmon")) || ev.event_id == 5156u32
+        if is_net {
+            let ls_opt: Option<str> = try { .Some(lsass_seen.get(host.clone())?) } catch { std.NotFound { .. } => .None }
+            let ls_done = try { lsass_emitted.get(host.clone())? } catch { std.NotFound { .. } => false }
+            match ls_opt {
+                .Some(lref) => {
+                    if !ls_done {
+                        let _ = lsass_emitted.insert(host.clone(), true)
+                        let dip = if ev.event_id == 3u32 { corr_field(ev, "DestinationIp") } else { corr_field(ev, "DestAddress") }
+                        out.push(EvtxCorrelation {
+                            rule_id: "EVTX-CORR-009"
+                            title: "LSASS Credential Access Coupled With Network Connection"
+                            severity: .Critical
+                            computer: host.clone()
+                            timestamp: ts.clone()
+                            tags: ["attack.credential-access", "attack.t1003.001", "attack.exfiltration"]
+                            evidence: ["lsass $lref", "net rec=${ev.record_id} event=${ev.event_id} dst=$dip"]
+                            summary: "LSASS access correlated with network connection on '$host'"
+                        })
+                    }
+                }
+                .None => {}
             }
         }
         if ev.event_id == 4728u32 || ev.event_id == 4732u32 || ev.event_id == 4756u32 {

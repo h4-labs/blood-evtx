@@ -1,6 +1,6 @@
 # blood-evtx
 
-Zero-authority Windows EVTX parser, chunk-slack carver, anti-forensic tamper detector, process-tree reconstructor, stateful cross-event correlator (`EVTX-CORR-001..005`), and MITRE-tagged Sigma v2 engine (30 rules + ReDoS-proof Thompson NFA `|re`) written in pure **Blood `0.0.28`** (`deps: []`, `caps: []` core).
+Zero-authority Windows EVTX parser, chunk-slack carver, anti-forensic tamper detector, process-tree reconstructor, stateful cross-event correlator (`EVTX-CORR-001..009`), and MITRE-tagged Sigma v2 engine (30 rules + ReDoS-proof Thompson NFA `|re`) written in pure **Blood `0.0.28`** (`deps: []`, `caps: []` core).
 
 ## Why this architecture is unique
 
@@ -23,14 +23,14 @@ Zero-authority Windows EVTX parser, chunk-slack carver, anti-forensic tamper det
 
 > **Note:** Blood `0.0.28` is pre-alpha and `blood-evtx` is pre-1.0 (`v0.x`). Always preserve original forensic images and verify acquisition hashes independently.
 
-## Verified metrics (`v0.5.0`)
+## Verified metrics (`v0.6.0`)
 
 | Metric | Value |
 | --- | --- |
 | Release binary (`blood-evtx`) | `782,912 B`, ELF64 PIE |
 | WebAssembly (`blood-evtx.wasm`) | `553,974 B` raw, **0 host imports**, reproducible SHA-256 `2fc291c46fd35b83e9718b3159568722dc31c62e3c14d6d53bc6668e4704bc63` |
 | Compiler checks (`blood check`, `blood lint`) | `ok: check`, **`0` lint findings** (`0` errors, `0` warnings, `0` advice) |
-| Unit, formal model, and property tests | `20/20` pass (`blood test`, incl. `30` Sigma v2 rules, `EVTX-CORR-001..005`, ReDoS, `|re`, process tree, timeline sort) + `3/3` × `50` seeds (`150` cases) |
+| Unit, formal model, and property tests | `22/22` pass (`blood test`, incl. `30` Sigma v2 rules, `EVTX-CORR-001..009`, ReDoS, `|re`, process tree, timeline sort) + `3/3` × `50` seeds (`150` cases) |
 | Compile-time capability leak controls | `9/9` rejected with `service_wiring` |
 | MCP stdio test suite | `15/15` checks pass (**9** read-only tools, JSON-RPC errors `-32600/-32601/-32602/-32700`) |
 | Multi-host corpus throughput | `220` files (`53.28 MiB`) in `1.34s` (`39.9 MiB/s`), `0` errors; `55` stress files (`13.32 MiB`) in `0.24s` (`55.6 MiB/s`) |
@@ -60,7 +60,7 @@ Notable real catches: **19 deleted/unallocated `EventID 5145` records carved** f
 
 - **8 anti-forensic / integrity rules (`EVTX-TAMPER-001..008`):** log clearing (`1102`/`104`), chunk CRC32 mismatch, file header/trailing corruption, `EventRecordID` gaps, header vs `TimeCreated` skew / backward jumps, slack-carved record recovery, blocked hostile BinXML (cycles, depth, CWE-776 DAG), and corrupt framing.
 - **30 MITRE-tagged Sigma v2 YAML rules** parsed and evaluated natively (plus custom `--rules FILE|DIR`, `--tag <TAG>`, `--min-severity <LVL>`, and `blood-evtx tags`): supports `|contains`, `|startswith`, `|endswith`, `|all`, `|cased`, `|base64offset` (all 3 byte-shift alignments), `|cidr` (IPv4), `|exists`, `|re` (linear-time Thompson NFA, ReDoS-proof), numeric comparisons (`|gt`/`|gte`/`|lt`/`|lte`), list/map selections, and boolean conditions (`and`/`or`/`not`/`(...)`/`1 of`/`all of`).
-- **7 stateful cross-event correlation rules (`EVTX-CORR-001..007`):** brute-force (`>= 3 × 4625`) → logon (`4624`), RC4 Kerberoasting (`4769` `0x17`, excluding machine `$`/`krbtgt`), service install (`7045`) + process execution (`4688`/`1`), log clear (`1102`/`104`/`EVTX-TAMPER-001`) + process execution, account creation (`4720`) + privileged group modification (`4728`/`4732`/`4756`), LogonType 9 `NewCredentials` + process execution (`4624` Type 9 + `4688`/`1`), and AS-REP Roasting / RC4 TGT downgrade (`4768` `PreAuthType=0` or `0x17`, excluding machine `$`/`krbtgt`).
+- **7 stateful cross-event correlation rules (`EVTX-CORR-001..009`):** brute-force (`>= 3 × 4625`) → logon (`4624`), RC4 Kerberoasting (`4769` `0x17`, excluding machine `$`/`krbtgt`), service install (`7045`) + process execution (`4688`/`1`), log clear (`1102`/`104`/`EVTX-TAMPER-001`) + process execution, account creation (`4720`) + privileged group modification (`4728`/`4732`/`4756`), LogonType 9 `NewCredentials` + process execution (`4624` Type 9 + `4688`/`1`), AS-REP Roasting / RC4 TGT downgrade (`4768` `PreAuthType=0` or `0x17`, excluding machine `$`/`krbtgt`), scheduled task + process execution (`4698`/`106` + `4688`/`1`), and LSASS access + outbound network (`Sysmon 10`/`4656`/`4663` + `Sysmon 3`/`5156`).
 - **4 process-tree lineage rules (`PTREE-001..004`):** Office/browser/script host spawning shell/LOLBin, chained shell/LOLBin execution, encoded/remote-fetch command lines, and core Windows process (`services.exe`/`svchost.exe`/`winlogon.exe`/`lsass.exe`) spawning shells/LOLBins.
 
 ## Quickstart
