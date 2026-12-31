@@ -125,6 +125,24 @@ pub fn builtin_corr_rule_docs() -> Vec<RuleDoc> {
             description: "Security-control disabling (Defender 5001/5010/5012 or EventLog shutdown 1100) coincided with process execution (4688 or Sysmon 1) on the same host."
             remediation: "Restore tamper protection and real-time monitoring, inspect concurrent processes, and capture volatile evidence before reimaging."
         },
+        RuleDoc {
+            rule_id: "EVTX-CORR-012"
+            title: "Audit Policy Modified Coupled With Process Execution"
+            severity: .Critical
+            category: "correlation"
+            mitre_tags: ["attack.defense-evasion", "attack.t1562.002", "attack.execution"]
+            description: "System audit policy change (Security 4719) coincided with process execution (4688 or Sysmon 1) on the same host."
+            remediation: "Restore baseline Windows Advanced Audit Policy via GPO, inspect the modifying account and concurrent process tree, and preserve intact logs."
+        },
+        RuleDoc {
+            rule_id: "EVTX-CORR-013"
+            title: "Unsigned/Kernel Driver Load Coupled With Process Execution"
+            severity: .Critical
+            category: "correlation"
+            mitre_tags: ["attack.persistence", "attack.privilege-escalation", "attack.t1014", "attack.execution"]
+            description: "An unsigned Sysmon driver load (Event 6 with Signed!=true) or kernel service driver install (7045 with .sys ImagePath) coincided with process execution (4688 or Sysmon 1) on the same host."
+            remediation: "Isolate the host, inspect the driver SHA-256 and signer against vulnerable-driver blocklists (LOLDrivers), and review parent process lineage."
+        },
     ]
 }
 
@@ -166,6 +184,10 @@ pub fn correlate_events(events: [EvtxEvent], anomalies: [Anomaly]) -> Vec<EvtxCo
     let pth_emitted: std.SecureMap<str, bool> = std.SecureMap.with_key(key)
     let def_seen: std.SecureMap<str, str> = std.SecureMap.with_key(key)
     let def_emitted: std.SecureMap<str, bool> = std.SecureMap.with_key(key)
+    let audit_seen: std.SecureMap<str, str> = std.SecureMap.with_key(key)
+    let audit_emitted: std.SecureMap<str, bool> = std.SecureMap.with_key(key)
+    let drv_seen: std.SecureMap<str, str> = std.SecureMap.with_key(key)
+    let drv_emitted: std.SecureMap<str, bool> = std.SecureMap.with_key(key)
 
     let any_clear_anom = for a in anomalies {
         if a.rule_id == "EVTX-TAMPER-001" { break true }
@@ -256,6 +278,23 @@ pub fn correlate_events(events: [EvtxEvent], anomalies: [Anomaly]) -> Vec<EvtxCo
         }
         if ev.event_id == 5001u32 || ev.event_id == 5010u32 || ev.event_id == 5012u32 || ev.event_id == 1100u32 {
             let _ = def_seen.insert(host.clone(), "rec=${ev.record_id} event=${ev.event_id}")
+        }
+        if ev.event_id == 4719u32 {
+            let sub = corr_field(ev, "SubcategoryGuid")
+            let _ = audit_seen.insert(host.clone(), "rec=${ev.record_id} event=4719 sub=$sub")
+        }
+        if ev.event_id == 6u32 && std.text.ascii_lower_str(ev.channel).contains("sysmon") {
+            let sgn = std.text.ascii_lower_str(corr_field(ev, "Signed").trim())
+            if sgn != "true" {
+                let img = corr_field(ev, "ImageLoaded")
+                let _ = drv_seen.insert(host.clone(), "rec=${ev.record_id} event=6 signed=$sgn drv=$img")
+            }
+        }
+        if ev.event_id == 7045u32 {
+            let spath = corr_field(ev, "ImagePath")
+            if std.text.ascii_lower_str(spath).contains(".sys") {
+                let _ = drv_seen.insert(host.clone(), "rec=${ev.record_id} event=7045 drv=$spath")
+            }
         }
     }
 
@@ -385,6 +424,48 @@ pub fn correlate_events(events: [EvtxEvent], anomalies: [Anomaly]) -> Vec<EvtxCo
                             tags: ["attack.defense-evasion", "attack.t1562.001", "attack.execution"]
                             evidence: ["tamper $dref", "proc rec=${ev.record_id} event=${ev.event_id} img=$img"]
                             summary: "Security control disabled correlated with process execution on '$host'"
+                        })
+                    }
+                }
+                .None => {}
+            }
+            let aud_opt: Option<str> = try { .Some(audit_seen.get(host.clone())?) } catch { std.NotFound { .. } => .None }
+            let aud_done = try { audit_emitted.get(host.clone())? } catch { std.NotFound { .. } => false }
+            match aud_opt {
+                .Some(aref) => {
+                    if !aud_done {
+                        let _ = audit_emitted.insert(host.clone(), true)
+                        let img = corr_field(ev, if ev.event_id == 1u32 { "Image" } else { "NewProcessName" })
+                        out.push(EvtxCorrelation {
+                            rule_id: "EVTX-CORR-012"
+                            title: "Audit Policy Modified Coupled With Process Execution"
+                            severity: .Critical
+                            computer: host.clone()
+                            timestamp: ts.clone()
+                            tags: ["attack.defense-evasion", "attack.t1562.002", "attack.execution"]
+                            evidence: ["audit $aref", "proc rec=${ev.record_id} event=${ev.event_id} img=$img"]
+                            summary: "Audit policy modification correlated with process execution on '$host'"
+                        })
+                    }
+                }
+                .None => {}
+            }
+            let drv_opt: Option<str> = try { .Some(drv_seen.get(host.clone())?) } catch { std.NotFound { .. } => .None }
+            let drv_done = try { drv_emitted.get(host.clone())? } catch { std.NotFound { .. } => false }
+            match drv_opt {
+                .Some(vref) => {
+                    if !drv_done {
+                        let _ = drv_emitted.insert(host.clone(), true)
+                        let img = corr_field(ev, if ev.event_id == 1u32 { "Image" } else { "NewProcessName" })
+                        out.push(EvtxCorrelation {
+                            rule_id: "EVTX-CORR-013"
+                            title: "Unsigned/Kernel Driver Load Coupled With Process Execution"
+                            severity: .Critical
+                            computer: host.clone()
+                            timestamp: ts.clone()
+                            tags: ["attack.persistence", "attack.privilege-escalation", "attack.t1014", "attack.execution"]
+                            evidence: ["driver $vref", "proc rec=${ev.record_id} event=${ev.event_id} img=$img"]
+                            summary: "Kernel/unsigned driver load correlated with process execution on '$host'"
                         })
                     }
                 }
