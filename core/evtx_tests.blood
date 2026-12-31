@@ -544,3 +544,24 @@ test "v060 evtx correlation rules 008 (schtask+proc) and 009 (lsass+net)" {
     }
     assert c8 == 1u64 && c9 == 1u64
 }
+
+
+test "v070 evtx correlation rules 010 (pth/explicit+net) and 011 (defender-off+proc)" {
+    let evs: Vec<EvtxEvent> = [
+        mk_corr_ev(1u64, 4624u32, "Security", "WS10", "2026-12-31T03:00:01Z", [KeyValue { key: "LogonType", value: "9" }, KeyValue { key: "TargetUserName", value: "adm" }]),
+        mk_corr_ev(2u64, 3u32, "Microsoft-Windows-Sysmon/Operational", "WS10", "2026-12-31T03:00:02Z", [KeyValue { key: "DestinationIp", value: "10.0.0.9" }]),
+        // Normal LogonType=3 must NOT fire EVTX-CORR-010
+        mk_corr_ev(3u64, 4624u32, "Security", "WS11", "2026-12-31T03:00:03Z", [KeyValue { key: "LogonType", value: "3" }, KeyValue { key: "TargetUserName", value: "bob" }]),
+        mk_corr_ev(4u64, 3u32, "Microsoft-Windows-Sysmon/Operational", "WS11", "2026-12-31T03:00:04Z", [KeyValue { key: "DestinationIp", value: "10.0.0.10" }]),
+        mk_corr_ev(5u64, 5001u32, "Microsoft-Windows-Windows Defender/Operational", "WS12", "2026-12-31T03:00:05Z", []),
+        mk_corr_ev(6u64, 4688u32, "Security", "WS12", "2026-12-31T03:00:06Z", [KeyValue { key: "NewProcessName", value: "powershell.exe" }]),
+    ]
+    let corrs = correlate_events(evs.view_of(), [])
+    let c10: u64 = 0u64
+    let c11: u64 = 0u64
+    for c in corrs {
+        if c.rule_id == "EVTX-CORR-010" { c10 += 1u64 }
+        if c.rule_id == "EVTX-CORR-011" { c11 += 1u64 }
+    }
+    assert c10 == 1u64 && c11 == 1u64
+}

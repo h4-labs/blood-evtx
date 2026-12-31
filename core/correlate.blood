@@ -107,6 +107,24 @@ pub fn builtin_corr_rule_docs() -> Vec<RuleDoc> {
             description: "An LSASS handle/process-access event (Sysmon 10 or Security 4656/4663) coincided with outbound network activity (Sysmon 3 or Security 5156) on the same host."
             remediation: "Isolate the host immediately, rotate privileged credentials and KRBTGT if domain-joined, enable LSA Protection (RunAsPPL), and capture memory/network evidence."
         },
+        RuleDoc {
+            rule_id: "EVTX-CORR-010"
+            title: "Explicit Credentials / Pass-the-Hash Logon With Network Activity"
+            severity: .Critical
+            category: "correlation"
+            mitre_tags: ["attack.credential-access", "attack.lateral-movement", "attack.t1550.002"]
+            description: "An explicit-credential logon (Security 4648) or NewCredentials logon (Security 4624 LogonType=9) coincided with outbound network activity (Sysmon 3 or Security 5156) on the same host."
+            remediation: "Verify whether the account legitimately initiates remote explicit-credential sessions; inspect destination IPs, parent processes, and rotate compromised credentials."
+        },
+        RuleDoc {
+            rule_id: "EVTX-CORR-011"
+            title: "Defender / Event-Log Service Disabled With Process Execution"
+            severity: .Critical
+            category: "correlation"
+            mitre_tags: ["attack.defense-evasion", "attack.t1562.001", "attack.execution"]
+            description: "Security-control disabling (Defender 5001/5010/5012 or EventLog shutdown 1100) coincided with process execution (4688 or Sysmon 1) on the same host."
+            remediation: "Restore tamper protection and real-time monitoring, inspect concurrent processes, and capture volatile evidence before reimaging."
+        },
     ]
 }
 
@@ -144,6 +162,10 @@ pub fn correlate_events(events: [EvtxEvent], anomalies: [Anomaly]) -> Vec<EvtxCo
     let task_emitted: std.SecureMap<str, bool> = std.SecureMap.with_key(key)
     let lsass_seen: std.SecureMap<str, str> = std.SecureMap.with_key(key)
     let lsass_emitted: std.SecureMap<str, bool> = std.SecureMap.with_key(key)
+    let pth_seen: std.SecureMap<str, str> = std.SecureMap.with_key(key)
+    let pth_emitted: std.SecureMap<str, bool> = std.SecureMap.with_key(key)
+    let def_seen: std.SecureMap<str, str> = std.SecureMap.with_key(key)
+    let def_emitted: std.SecureMap<str, bool> = std.SecureMap.with_key(key)
 
     let any_clear_anom = for a in anomalies {
         if a.rule_id == "EVTX-TAMPER-001" { break true }
@@ -183,26 +205,26 @@ pub fn correlate_events(events: [EvtxEvent], anomalies: [Anomaly]) -> Vec<EvtxCo
         } else if ev.event_id == 7045u32 {
             let sname = corr_field(ev, "ServiceName")
             let spath = corr_field(ev, "ImagePath")
-            let _ = svc_seen.insert(host, "rec=${ev.record_id} service=$sname path=$spath")
+            let _ = svc_seen.insert(host.clone(), "rec=${ev.record_id} service=$sname path=$spath")
         } else if ev.event_id == 1102u32 || ev.event_id == 104u32 {
-            let _ = clear_seen.insert(host, "rec=${ev.record_id} event=${ev.event_id}")
+            let _ = clear_seen.insert(host.clone(), "rec=${ev.record_id} event=${ev.event_id}")
         } else if ev.event_id == 4720u32 {
             let nu = corr_field(ev, "TargetUserName")
-            let _ = acct_seen.insert(host, "rec=${ev.record_id} account=$nu")
+            let _ = acct_seen.insert(host.clone(), "rec=${ev.record_id} account=$nu")
         } else if ev.event_id == 4624u32 {
             let lt = corr_field(ev, "LogonType").trim()
             if lt == "9" {
                 let tu = corr_field(ev, "TargetUserName")
-                let _ = type9_seen.insert(host, "rec=${ev.record_id} user=$tu")
+                let _ = type9_seen.insert(host.clone(), "rec=${ev.record_id} user=$tu")
             }
         } else if ev.event_id == 4698u32 || (ev.event_id == 106u32 && std.text.ascii_lower_str(ev.channel).contains("taskscheduler")) {
             let tname = corr_field(ev, "TaskName")
-            let _ = task_seen.insert(host, "rec=${ev.record_id} event=${ev.event_id} task=$tname")
+            let _ = task_seen.insert(host.clone(), "rec=${ev.record_id} event=${ev.event_id} task=$tname")
         } else if (ev.event_id == 10u32 && std.text.ascii_lower_str(ev.channel).contains("sysmon")) || ev.event_id == 4656u32 || ev.event_id == 4663u32 {
             let target = std.text.ascii_lower_str(if ev.event_id == 10u32 { corr_field(ev, "TargetImage") } else { corr_field(ev, "ObjectName") })
             if target.contains("lsass.exe") {
                 let src = if ev.event_id == 10u32 { corr_field(ev, "SourceImage") } else { corr_field(ev, "ProcessName") }
-                let _ = lsass_seen.insert(host, "rec=${ev.record_id} event=${ev.event_id} src=$src")
+                let _ = lsass_seen.insert(host.clone(), "rec=${ev.record_id} event=${ev.event_id} src=$src")
             }
         } else if ev.event_id == 4768u32 {
             let pa = corr_field(ev, "PreAuthType").trim()
@@ -228,9 +250,16 @@ pub fn correlate_events(events: [EvtxEvent], anomalies: [Anomaly]) -> Vec<EvtxCo
                 }
             }
         }
+        if ev.event_id == 4648u32 || (ev.event_id == 4624u32 && corr_field(ev, "LogonType").trim() == "9") {
+            let pth_user = corr_field(ev, "TargetUserName")
+            let _ = pth_seen.insert(host.clone(), "rec=${ev.record_id} event=${ev.event_id} user=$pth_user")
+        }
+        if ev.event_id == 5001u32 || ev.event_id == 5010u32 || ev.event_id == 5012u32 || ev.event_id == 1100u32 {
+            let _ = def_seen.insert(host.clone(), "rec=${ev.record_id} event=${ev.event_id}")
+        }
     }
 
-    // Pass 2: join outcome events (4624 success after >=3 4625, 4688/Sysmon-1 after 7045 or clear, 4728/4732/4756 after 4720)
+    // Pass 2: join outcome events (4624 success after >=3 4625, 4688/Sysmon-1 after 7045/clear/tamper, 4728/4732/4756 after 4720, net after lsass/pth)
     for ev in events {
         let host = corr_host_key(ev)
         let ts = corr_ev_ts(ev)
@@ -340,6 +369,27 @@ pub fn correlate_events(events: [EvtxEvent], anomalies: [Anomaly]) -> Vec<EvtxCo
                     summary: "Log clear correlated with process execution on '$host'"
                 })
             }
+            let def_opt: Option<str> = try { .Some(def_seen.get(host.clone())?) } catch { std.NotFound { .. } => .None }
+            let def_done = try { def_emitted.get(host.clone())? } catch { std.NotFound { .. } => false }
+            match def_opt {
+                .Some(dref) => {
+                    if !def_done {
+                        let _ = def_emitted.insert(host.clone(), true)
+                        let img = corr_field(ev, if ev.event_id == 1u32 { "Image" } else { "NewProcessName" })
+                        out.push(EvtxCorrelation {
+                            rule_id: "EVTX-CORR-011"
+                            title: "Defender / Event-Log Service Disabled With Process Execution"
+                            severity: .Critical
+                            computer: host.clone()
+                            timestamp: ts.clone()
+                            tags: ["attack.defense-evasion", "attack.t1562.001", "attack.execution"]
+                            evidence: ["tamper $dref", "proc rec=${ev.record_id} event=${ev.event_id} img=$img"]
+                            summary: "Security control disabled correlated with process execution on '$host'"
+                        })
+                    }
+                }
+                .None => {}
+            }
         }
         let is_net = (ev.event_id == 3u32 && std.text.ascii_lower_str(ev.channel).contains("sysmon")) || ev.event_id == 5156u32
         if is_net {
@@ -359,6 +409,27 @@ pub fn correlate_events(events: [EvtxEvent], anomalies: [Anomaly]) -> Vec<EvtxCo
                             tags: ["attack.credential-access", "attack.t1003.001", "attack.exfiltration"]
                             evidence: ["lsass $lref", "net rec=${ev.record_id} event=${ev.event_id} dst=$dip"]
                             summary: "LSASS access correlated with network connection on '$host'"
+                        })
+                    }
+                }
+                .None => {}
+            }
+            let pth_opt: Option<str> = try { .Some(pth_seen.get(host.clone())?) } catch { std.NotFound { .. } => .None }
+            let pth_done = try { pth_emitted.get(host.clone())? } catch { std.NotFound { .. } => false }
+            match pth_opt {
+                .Some(pref) => {
+                    if !pth_done {
+                        let _ = pth_emitted.insert(host.clone(), true)
+                        let dip = if ev.event_id == 3u32 { corr_field(ev, "DestinationIp") } else { corr_field(ev, "DestAddress") }
+                        out.push(EvtxCorrelation {
+                            rule_id: "EVTX-CORR-010"
+                            title: "Explicit Credentials / Pass-the-Hash Logon With Network Activity"
+                            severity: .Critical
+                            computer: host.clone()
+                            timestamp: ts.clone()
+                            tags: ["attack.credential-access", "attack.lateral-movement", "attack.t1550.002"]
+                            evidence: ["pth $pref", "net rec=${ev.record_id} event=${ev.event_id} dst=$dip"]
+                            summary: "Explicit/NewCredentials logon correlated with network activity on '$host'"
                         })
                     }
                 }

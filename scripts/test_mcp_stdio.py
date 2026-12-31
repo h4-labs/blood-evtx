@@ -33,7 +33,7 @@ by_id = {m.get("id"): m for m in msgs}
 
 assert len(msgs) == 15, f"expected 15 responses, got {len(msgs)}: {lines}"
 assert by_id[1]["result"]["serverInfo"]["name"] == "blood-evtx"
-assert by_id[1]["result"]["serverInfo"]["version"] == "0.6.0"
+assert by_id[1]["result"]["serverInfo"]["version"] == "0.7.0"
 tools = [t["name"] for t in by_id[2]["result"]["tools"]]
 assert len(tools) == 9, f"expected 9 tools, got {tools}"
 
