@@ -18,6 +18,7 @@ fn usage() needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("  blood-evtx timeline <FILE.evtx> [--rules FILE|DIR] [--no-slack]")
     std.sys.Stdio.eprintln("  blood-evtx proc-tree <FILE.evtx> [--format text|json] [--no-slack]")
     std.sys.Stdio.eprintln("  blood-evtx correlate <FILE.evtx> [--format text|json|sarif] [--no-slack]")
+    std.sys.Stdio.eprintln("  blood-evtx diff <BASE.json> <HEAD.json> [--format summary|json|md|svg] [--fail-on-regression]")
     std.sys.Stdio.eprintln("  blood-evtx scan-dir <DIR> [--format summary|json] [--rules FILE|DIR] [--no-slack]")
     std.sys.Stdio.eprintln("  blood-evtx verify-models")
     std.sys.Stdio.eprintln("  blood-evtx rules [--format json]")
@@ -79,6 +80,46 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             }
         }
         return mcp_res
+    }
+    if cmd == "diff" {
+        let dfiles: Vec<str> = []
+        let dfmt = "summary"
+        let fail_reg = false
+        let di: u64 = 1u64
+        loop {
+            if di >= args.len() { break }
+            let a = args[di].clone()
+            if (a == "--format" || a == "-f") && di + 1u64 < args.len() { dfmt = args[di + 1u64].clone(); di += 2u64 }
+            else if a == "--fail-on-regression" { fail_reg = true; di += 1u64 }
+            else { dfiles.push(a); di += 1u64 }
+        }
+        if dfiles.len() != 2u64 {
+            std.sys.Stdio.eprintln("blood-evtx: diff requires <BASE.json> <HEAD.json>")
+            return 2u8
+        }
+        let b_raw: Vec<u8> = try { std.sys.Fs.read(dfiles[0])? } catch {
+            std.sys.IoError { .. } => { std.sys.Stdio.eprintln("blood-evtx: failed to read '${dfiles[0]}'"); return 1u8 }
+        }
+        let h_raw: Vec<u8> = try { std.sys.Fs.read(dfiles[1])? } catch {
+            std.sys.IoError { .. } => { std.sys.Stdio.eprintln("blood-evtx: failed to read '${dfiles[1]}'"); return 1u8 }
+        }
+        let (bs, bi) = match ed_collect_report(b_raw.view_of()) {
+            .Ok(pair) => pair
+            .Err(e) => { std.sys.Stdio.eprintln("blood-evtx: baseline error: $e"); return 2u8 }
+        }
+        let (hs, hi) = match ed_collect_report(h_raw.view_of()) {
+            .Ok(pair) => pair
+            .Err(e) => { std.sys.Stdio.eprintln("blood-evtx: head error: $e"); return 2u8 }
+        }
+        let rep_d = diff_evtx_reports(bs, bi.view_of(), hs, hi.view_of())
+        match render_evtx_diff(rep_d, dfmt) {
+            .Ok(out_s) => {
+                let _ = try { write_stdout_str("${out_s}\n")? } catch { std.sys.IoError { .. } => return 1u8 }
+                if fail_reg && rep_d.regression_score > 0u64 { return 3u8 }
+                return 0u8
+            }
+            .Err(e) => { std.sys.Stdio.eprintln("blood-evtx: $e"); return 2u8 }
+        }
     }
     if cmd == "verify-models" {
         let r1 = check_chunk_walker_exhaustive(false)

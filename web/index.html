@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:;">
-<title>blood-evtx v0.12.0 — Offline Zero-Import EVTX Forensics Workbench</title>
+<title>blood-evtx v0.13.0 — Offline Zero-Import EVTX Forensics Workbench</title>
 <style>
   :root { --bg:#0d1117; --panel:#161b22; --line:#30363d; --fg:#e6edf3; --dim:#8b949e; --accent:#f85149; --ok:#3fb950; --warn:#d29922; --hi:#ff7b72; --blue:#58a6ff; }
   * { box-sizing:border-box; }
@@ -45,7 +45,7 @@
 </head>
 <body>
 <header>
-  <div class="brand">blood-evtx <span class="badge">v0.12.0</span> <span class="badge ok" id="wasmBadge">loading wasm...</span></div>
+  <div class="brand">blood-evtx <span class="badge">v0.13.0</span> <span class="badge ok" id="wasmBadge">loading wasm...</span></div>
   <div><span class="badge">0 WASM imports</span> <span class="badge">caps: [] core</span> <span class="badge">100% offline</span></div>
 </header>
 <main>
@@ -64,6 +64,7 @@
     <button class="tab" data-tab="slack">Slack Carved</button>
     <button class="tab" data-tab="proctree">Process Tree</button>
     <button class="tab" data-tab="anomalies">Tamper Anomalies</button>
+    <button class="tab" data-tab="diff">EVTX Diff</button>
     <button class="tab" data-tab="export">Export</button>
   </div>
 
@@ -73,6 +74,18 @@
   <section id="panel-slack" class="hidden"></section>
   <section id="panel-proctree" class="hidden"></section>
   <section id="panel-anomalies" class="hidden"></section>
+  <section id="panel-diff" class="hidden">
+    <div class="toolbar">
+      <button class="btn" id="evtxDiffRunBtn">Compute EVTX Diff (bevtx_diff)</button>
+      <button class="btn hidden" id="evtxDiffDlSvg">Download Diff SVG</button>
+      <span class="status" id="evtxDiffStatus">Paste two blood-evtx-report/v1 JSON snapshots. Zero bytes leave your browser.</span>
+    </div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:8px 0">
+      <textarea id="evtxDiffBase" rows="7" placeholder="Baseline blood-evtx-report/v1 JSON" style="width:100%;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:8px;font:12px monospace"></textarea>
+      <textarea id="evtxDiffHead" rows="7" placeholder="Current blood-evtx-report/v1 JSON" style="width:100%;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:8px;font:12px monospace"></textarea>
+    </div>
+    <div id="evtxDiffSvgBox" style="overflow:auto;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px"></div>
+  </section>
   <section id="panel-export" class="hidden"></section>
 
   <footer>
@@ -320,9 +333,56 @@ Rules loaded: ${st.rules_loaded}  Record errors: ${st.record_errors}  ID gaps: $
     if (!btn) return;
     const t = btn.dataset.tab;
     document.querySelectorAll("button.tab").forEach(b => b.classList.toggle("active", b === btn));
-    ["overview","sigma","events","slack","proctree","anomalies","export"].forEach(k => {
+    ["overview","sigma","events","slack","proctree","anomalies","diff","export"].forEach(k => {
       $(`panel-${k}`).classList.toggle("hidden", k !== t);
     });
+  });
+
+  function callDiffWasm(baseStr, headStr, fmt) {
+    const inst = new WebAssembly.Instance(wasmModule, {});
+    const w = inst.exports;
+    if (typeof w.__wasm_call_ctors === "function") w.__wasm_call_ctors();
+    const enc = new TextEncoder(), dec = new TextDecoder();
+    const bU = enc.encode(baseStr), hU = enc.encode(headStr), fU = enc.encode(fmt);
+    const bL = Math.max(1, bU.length), hL = Math.max(1, hU.length), fL = Math.max(1, fU.length);
+    const bP = w.blood_alloc(bL, 16) >>> 0, hP = w.blood_alloc(hL, 16) >>> 0, fP = w.blood_alloc(fL, 16) >>> 0;
+    let outCap = Math.max(65536, (bU.length + hU.length) * 3), outP = w.blood_alloc(outCap, 16) >>> 0, trapped = false;
+    try {
+      new Uint8Array(w.memory.buffer, bP, bU.length).set(bU);
+      new Uint8Array(w.memory.buffer, hP, hU.length).set(hU);
+      new Uint8Array(w.memory.buffer, fP, fU.length).set(fU);
+      let n = w.bevtx_diff(bP, bU.length, hP, hU.length, fP, fU.length, outP, outCap);
+      if (n < 0) {
+        w.blood_free(outP, outCap); outCap = (-n) + 64; outP = w.blood_alloc(outCap, 16) >>> 0;
+        n = w.bevtx_diff(bP, bU.length, hP, hU.length, fP, fU.length, outP, outCap);
+      }
+      return dec.decode(new Uint8Array(w.memory.buffer, outP, n));
+    } catch (err) { trapped = true; throw err; }
+    finally { if (!trapped) { w.blood_free(bP, bL); w.blood_free(hP, hL); w.blood_free(fP, fL); w.blood_free(outP, outCap); } }
+  }
+  let lastEvtxDiffSvg = "";
+  $("evtxDiffRunBtn").addEventListener("click", () => {
+    if (!wasmModule) return;
+    const bTxt = $("evtxDiffBase").value.trim(), hTxt = $("evtxDiffHead").value.trim();
+    if (!bTxt || !hTxt) { $("evtxDiffStatus").textContent = "Provide both baseline and current JSON."; return; }
+    const dj = JSON.parse(callDiffWasm(bTxt, hTxt, "json"));
+    const box = $("evtxDiffSvgBox");
+    while (box.firstChild) box.removeChild(box.firstChild);
+    if (dj.error) { $("evtxDiffStatus").textContent = `Error: ${dj.error}`; $("evtxDiffDlSvg").classList.add("hidden"); return; }
+    lastEvtxDiffSvg = callDiffWasm(bTxt, hTxt, "svg");
+    const doc = new DOMParser().parseFromString(lastEvtxDiffSvg, "image/svg+xml");
+    if (doc && doc.documentElement && doc.documentElement.tagName.toLowerCase() === "svg" && !doc.querySelector("parsererror, script")) {
+      box.appendChild(document.importNode(doc.documentElement, true));
+      $("evtxDiffDlSvg").classList.remove("hidden");
+    }
+    $("evtxDiffStatus").textContent = `verdict=${dj.verdict} | regression_score=${dj.regression_score}/1000 | +${dj.introduced_count} -${dj.fixed_count} =${dj.persisted_count}`;
+  });
+  $("evtxDiffDlSvg").addEventListener("click", () => {
+    if (!lastEvtxDiffSvg) return;
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([lastEvtxDiffSvg], { type: "image/svg+xml;charset=utf-8" }));
+    a.download = "blood-evtx-diff.svg"; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   });
 
   const dz = $("dropZone");

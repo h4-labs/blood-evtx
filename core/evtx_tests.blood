@@ -888,3 +888,26 @@ test "v0.12.0 proctree SVG renders lineage alerts, carved SLACK badges, and esca
     assert html.contains("aria-label=\"process lineage tree\"")
     assert !html.contains("<script")
 }
+
+test "v0.13.0 binxml rejects odd UTF-16 byte length and diff engine proves remediation + XSS safety" {
+    // 0x01 = StringType, odd sized_len = 3 -> must return None instead of truncating to 1 char
+    let odd_chunk: Vec<u8> = [0x41u8, 0x00u8, 0x42u8]
+    let odd_res = decode_value(odd_chunk.view_of(), 0u64, 0x01u8, .Some(3u64))
+    assert match odd_res { .None => true, .Some(_) => false }
+
+    let base_j = std.bytes.of_str("{\"schema\":\"blood-evtx-report/v1\",\"source\":\"dc<1>.evtx\",\"sigma_hits\":[{\"rule_id\":\"SIG-1\",\"title\":\"PS<script>\",\"level\":\"critical\",\"computer\":\"DC01\",\"event_id\":4688}],\"correlations\":[{\"rule_id\":\"EVTX-CORR-001\",\"title\":\"Brute\",\"severity\":\"high\",\"computer\":\"DC01\"}],\"anomalies\":[]}")
+    let head_j = std.bytes.of_str("{\"schema\":\"blood-evtx-report/v1\",\"source\":\"dc<2>.evtx\",\"sigma_hits\":[],\"correlations\":[{\"rule_id\":\"EVTX-CORR-001\",\"title\":\"Brute\",\"severity\":\"high\",\"computer\":\"DC01\"}],\"anomalies\":[]}")
+    let dj = match diff_evtx_report_bytes(base_j.view_of(), head_j.view_of(), "json") { .Ok(s) => s, .Err(_) => { assert false; return } }
+    assert dj.contains("\"schema\":\"blood-evtx-diff/v1\"")
+    assert dj.contains("\"verdict\":\"improved\"")
+    assert dj.contains("\"fixed_count\":1") && dj.contains("\"persisted_count\":1") && dj.contains("\"introduced_count\":0")
+
+    let svg_imp = match diff_evtx_report_bytes(base_j.view_of(), head_j.view_of(), "svg") { .Ok(s) => s, .Err(_) => { assert false; return } }
+    assert svg_imp.contains("data-verdict=\"improved\"") && svg_imp.contains("PS&lt;script&gt;") && svg_imp.contains("dc&lt;1&gt;.evtx") && !svg_imp.contains("<script")
+
+    let svg_reg = match diff_evtx_report_bytes(head_j.view_of(), base_j.view_of(), "svg") { .Ok(s) => s, .Err(_) => { assert false; return } }
+    assert svg_reg.contains("data-verdict=\"regressed\"") && svg_reg.contains("regression_score=300/1000")
+
+    let bad = diff_evtx_report_bytes(std.bytes.of_str("{bad").view_of(), head_j.view_of(), "json")
+    assert match bad { .Err(_) => true, .Ok(_) => false }
+}
