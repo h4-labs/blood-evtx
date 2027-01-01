@@ -160,7 +160,13 @@ const diffSvg = await runDiffCall(baseRep, headRep, "svg");
 assert.ok(diffSvg.includes("<svg") && diffSvg.includes("</svg>"));
 assert.ok(diffSvg.includes('data-verdict="mixed"'));
 assert.ok(!diffSvg.includes("<script") && diffSvg.includes("&lt;script&gt;") && diffSvg.includes("dc&lt;1&gt;.evtx"));
-console.log(`PASS [5/6]: bevtx_diff JSON + XSS-safe zero-script SVG (verdict=${diffJson.verdict}, intro=${diffJson.introduced_count}, fixed=${diffJson.fixed_count}, svg=${diffSvg.length}B)`);
+const diffSarif = JSON.parse(await runDiffCall(baseRep, headRep, "sarif"));
+assert.equal(diffSarif.version, "2.1.0");
+assert.equal(diffSarif.runs[0].results.length, 3);
+assert.match(diffSarif.runs[0].results[0].partialFingerprints.primaryLocationLineHash, /^[0-9a-f]{64}$/);
+const diffJunit = await runDiffCall(baseRep, headRep, "junit");
+assert.ok(diffJunit.includes('<testsuites name="blood-evtx-diff" tests="4" failures="3"') && !diffJunit.includes("<script>"));
+console.log(`PASS [5/6]: bevtx_diff JSON + SVG + SARIF 2.1.0 + JUnit XML (verdict=${diffJson.verdict}, intro=${diffJson.introduced_count}, fixed=${diffJson.fixed_count}, svg=${diffSvg.length}B)`);
 
 const diffErr = JSON.parse(await runDiffCall("{bad", headRep, "json"));
 assert.ok(typeof diffErr.error === "string" && diffErr.error.length > 0);
