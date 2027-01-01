@@ -12,7 +12,7 @@ try:
     live.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 99, "method": "initialize", "params": {"protocolVersion": "2026-07-28"}}) + "\n")
     live.stdin.flush()
     first = json.loads(live.stdout.readline())
-    assert first["id"] == 99 and first["result"]["serverInfo"]["version"] == "0.11.0", first
+    assert first["id"] == 99 and first["result"]["serverInfo"]["version"] == "0.12.0", first
     live.stdin.close()
     assert live.wait(timeout=10) == 0
 finally:
@@ -46,7 +46,7 @@ by_id = {m.get("id"): m for m in msgs}
 
 assert len(msgs) == 16, f"expected 16 responses, got {len(msgs)}: {lines}"
 assert by_id[1]["result"]["serverInfo"]["name"] == "blood-evtx"
-assert by_id[1]["result"]["serverInfo"]["version"] == "0.11.0"
+assert by_id[1]["result"]["serverInfo"]["version"] == "0.12.0"
 assert by_id[1]["result"]["protocolVersion"] == "2026-07-28"
 tools = [t["name"] for t in by_id[2]["result"]["tools"]]
 assert len(tools) == 9, f"expected 9 tools, got {tools}"
@@ -68,7 +68,7 @@ assert corr_json["schema"] == "blood-evtx-correlations/v1"
 assert "4625" in by_id[11]["result"]["content"][0]["text"]
 html_out = by_id[12]["result"]["content"][0]["text"]
 assert "default-src 'none'; style-src 'unsafe-inline';" in html_out
-assert "<script" not in html_out and "<svg" in html_out
+assert "<script" not in html_out and "<svg" in html_out and "process lineage tree" in html_out
 assert by_id[13]["error"]["code"] == -32602
 assert by_id[14]["error"]["code"] == -32601
 assert by_id[15]["error"]["code"] == -32600

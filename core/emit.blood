@@ -919,6 +919,9 @@ pub fn emit_html(r: ScanReport) -> str {
         }
     }
 
+    out.push_str("<h2>Process Lineage Tree (SVG)</h2><div class=\"panel\" style=\"overflow-x:auto\">")
+    emit_process_tree_svg_into(mut out, pt)
+    out.push_str("</div>")
     out.push_str("<h2>Process Tree Lineage Alerts (${pt.alerts.len()})</h2>")
     if pt.alerts.len() == 0u64 {
         out.push_str("<div class=\"note\">No suspicious process-tree lineages flagged (${pt.nodes.len()} process node(s)).</div>")
