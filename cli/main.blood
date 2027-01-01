@@ -13,7 +13,7 @@ fn usage() needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("  blood-evtx info <FILE.evtx> [--format json|summary]")
     std.sys.Stdio.eprintln("  blood-evtx parse <FILE.evtx> [--format json|jsonl|csv|xml|summary] [--no-slack] [--max-events N]")
     std.sys.Stdio.eprintln("  blood-evtx carve <FILE.evtx> [--format json|jsonl|summary]")
-    std.sys.Stdio.eprintln("  blood-evtx detect <FILE.evtx> [--rules FILE|DIR] [--tag TAG] [--min-severity LVL] [--format summary|json|sarif|timeline] [--no-slack]")
+    std.sys.Stdio.eprintln("  blood-evtx detect <FILE.evtx> [--rules FILE|DIR] [--tag TAG] [--min-severity LVL] [--format summary|json|sarif|timeline|html] [--no-slack]")
     std.sys.Stdio.eprintln("  blood-evtx anomalies <FILE.evtx> [--skew-secs N] [--format json|summary|sarif]")
     std.sys.Stdio.eprintln("  blood-evtx timeline <FILE.evtx> [--rules FILE|DIR] [--no-slack]")
     std.sys.Stdio.eprintln("  blood-evtx proc-tree <FILE.evtx> [--format text|json] [--no-slack]")
