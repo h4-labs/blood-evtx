@@ -655,6 +655,198 @@ pub fn builtin_sigma_yaml_rules() -> Vec<str> {
               - 4688
             ParentImage|endswith: \\wsmprovhost.exe
           condition: sel_winrm or sel_host
+        """,
+
+        """
+        title: ADCS Certificate Template or SAN Enrollment Abuse
+        id: 001a2b3c-4886-4000-8000-000000000031
+        level: high
+        status: stable
+        description: Detects ADCS certificate requests specifying Subject Alternative Name (ESC1/ESC6) or template modification.
+        tags:
+          - attack.privilege-escalation
+          - attack.t1649
+        logsource:
+          product: windows
+        detection:
+          sel_san:
+            EventID:
+              - 4886
+              - 4887
+            Attributes|contains:
+              - "SAN:"
+              - "SubjectAltName"
+          sel_tpl:
+            EventID: 4898
+            CertificateTemplate|contains:
+              - "SubCA"
+              - "Enrollment"
+          condition: sel_san or sel_tpl
+        """,
+
+        """
+        title: Windows Defender Protection Registry Override
+        id: 001a2b3c-1562-4000-8000-000000000032
+        level: high
+        status: stable
+        description: Detects registry changes modifying Defender Real-Time Monitoring or Tamper Protection keys.
+        tags:
+          - attack.defense-evasion
+          - attack.t1562.001
+        logsource:
+          product: windows
+        detection:
+          sel:
+            EventID:
+              - 12
+              - 13
+              - 14
+            TargetObject|contains:
+              - "Windows Defender\\Real-Time Protection"
+              - "TamperProtection"
+              - "DisableAntiSpyware"
+          condition: sel
+        """,
+
+        """
+        title: DNS Server Arbitrary Plugin DLL Injection
+        id: 001a2b3c-0770-4000-8000-000000000033
+        level: critical
+        status: stable
+        description: Detects dnscmd serverlevelplugindll configuration or DNS Server plugin load EventID 770.
+        tags:
+          - attack.persistence
+          - attack.t1574.002
+        logsource:
+          product: windows
+        detection:
+          sel_ev:
+            EventID: 770
+            Channel|contains: "DNS"
+          sel_cmd:
+            EventID:
+              - 1
+              - 4688
+            CommandLine|contains: "/serverlevelplugindll"
+          condition: sel_ev or sel_cmd
+        """,
+
+        """
+        title: Suspicious Named Pipe Creation or Connection
+        id: 001a2b3c-0017-4000-8000-000000000034
+        level: high
+        status: stable
+        description: Detects Sysmon EventID 17/18 named pipes commonly used by remote execution and credential-dump tooling.
+        tags:
+          - attack.lateral-movement
+          - attack.t1021.002
+        logsource:
+          product: windows
+        detection:
+          sel:
+            EventID:
+              - 17
+              - 18
+            PipeName|contains:
+              - "msagent_"
+              - "postex_"
+              - "lsadump"
+              - "psexesvc"
+              - "remcom"
+          condition: sel
+        """,
+
+        """
+        title: LSASS Memory Dump via comsvcs.dll MiniDump
+        id: 001a2b3c-1003-4000-8000-000000000035
+        level: critical
+        status: stable
+        description: Detects rundll32 or shell invocation referencing comsvcs.dll MiniDump for LSASS memory extraction.
+        tags:
+          - attack.credential-access
+          - attack.t1003.001
+        logsource:
+          product: windows
+        detection:
+          sel:
+            EventID:
+              - 1
+              - 4688
+            CommandLine|contains|all:
+              - "comsvcs"
+              - "minidump"
+          condition: sel
+        """,
+
+        """
+        title: Print Spooler Driver Directory DLL Drop
+        id: 001a2b3c-0316-4000-8000-000000000036
+        level: high
+        status: stable
+        description: Detects DLL creation or driver-load failures under spool\\drivers\\ (PrintNightmare indicator).
+        tags:
+          - attack.privilege-escalation
+          - attack.t1574
+        logsource:
+          product: windows
+        detection:
+          sel_file:
+            EventID: 11
+            TargetFilename|contains: "spool\\drivers\\"
+          sel_spool:
+            EventID:
+              - 316
+              - 808
+            Channel|contains: "PrintService"
+          condition: sel_file or sel_spool
+        """,
+
+        """
+        title: Service Binary Path Change or Local Admin Group Add
+        id: 001a2b3c-1543-4000-8000-000000000037
+        level: medium
+        status: stable
+        description: Detects sc.exe service binary configuration changes or net.exe localgroup administrators additions.
+        tags:
+          - attack.persistence
+          - attack.t1543.003
+        logsource:
+          product: windows
+        detection:
+          sel_sc:
+            EventID:
+              - 1
+              - 4688
+            CommandLine|contains: "binpath="
+          sel_net:
+            EventID:
+              - 1
+              - 4688
+            CommandLine|contains: "localgroup administrators"
+          condition: sel_sc or sel_net
+        """,
+
+        """
+        title: Ingress Tool Transfer via bitsadmin or PowerShell Download
+        id: 001a2b3c-1105-4000-8000-000000000038
+        level: medium
+        status: stable
+        description: Detects command-line ingress downloads via bitsadmin /transfer, Invoke-WebRequest, or DownloadString.
+        tags:
+          - attack.command-and-control
+          - attack.t1105
+        logsource:
+          product: windows
+        detection:
+          sel:
+            EventID:
+              - 1
+              - 4688
+            CommandLine|contains:
+              - "bitsadmin"
+              - "invoke-webrequest"
+              - "downloadstring"
+          condition: sel
         """
     ]
 }

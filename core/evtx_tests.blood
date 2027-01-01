@@ -83,9 +83,9 @@ test "formal expansion budget model and mutant kill" {
     assert mut_res.violated
 }
 
-test "all 30 builtin sigma rules parse cleanly" {
+test "all 38 builtin sigma rules parse cleanly" {
     let rules = load_builtin_sigma_rules()
-    assert rules.len() == 30u64
+    assert rules.len() == 38u64
 }
 
 test "sigma base64offset cidr and boolean conditions" {
@@ -669,4 +669,162 @@ test "v0100 zero-script svg html dossier escapes xss and renders correlations" {
     assert !html.contains("<img")
     assert html.contains("&lt;script&gt;")
     assert html.contains("EVTX-CORR-015")
+}
+
+test "junit xml emitter and v0.11.0 sigma rules" {
+    let rules = load_builtin_sigma_rules()
+    assert rules.len() == 38u64
+
+    let ev_adcs = EvtxEvent {
+        chunk_index: 0u64
+        file_offset: 0u64
+        record_id: 1u64
+        written_filetime: 0u64
+        written_time: "2027-01-01T00:00:00Z"
+        provenance: .Allocated
+        event_id: 4886u32
+        event_id_qualifiers: ""
+        level: "0"
+        channel: "Security"
+        provider: "Microsoft-Windows-CertificationAuthority"
+        computer: "DC01"
+        time_created: "2027-01-01T00:00:00Z"
+        time_created_filetime: 0u64
+        process_id: "100"
+        thread_id: "1"
+        keywords: ""
+        task: ""
+        opcode: ""
+        security_user_id: ""
+        event_data: [KeyValue { key: "Attributes", value: "SAN:upn=admin@corp.local" }]
+        user_data: []
+        xml: ""
+    }
+    let ev_comsvcs = EvtxEvent {
+        chunk_index: 0u64
+        file_offset: 0u64
+        record_id: 2u64
+        written_filetime: 0u64
+        written_time: "2027-01-01T00:00:01Z"
+        provenance: .Allocated
+        event_id: 4688u32
+        event_id_qualifiers: ""
+        level: "0"
+        channel: "Security"
+        provider: "Microsoft-Windows-Security-Auditing"
+        computer: "WK01"
+        time_created: "2027-01-01T00:00:01Z"
+        time_created_filetime: 0u64
+        process_id: "200"
+        thread_id: "1"
+        keywords: ""
+        task: ""
+        opcode: ""
+        security_user_id: ""
+        event_data: [KeyValue { key: "CommandLine", value: "rundll32.exe C:\\Windows\\System32\\comsvcs.dll, MiniDump 600 <out> full" }]
+        user_data: []
+        xml: ""
+    }
+    let ev_benign = EvtxEvent {
+        chunk_index: 0u64
+        file_offset: 0u64
+        record_id: 3u64
+        written_filetime: 0u64
+        written_time: "2027-01-01T00:00:02Z"
+        provenance: .Allocated
+        event_id: 4688u32
+        event_id_qualifiers: ""
+        level: "0"
+        channel: "Security"
+        provider: "Microsoft-Windows-Security-Auditing"
+        computer: "WK01"
+        time_created: "2027-01-01T00:00:02Z"
+        time_created_filetime: 0u64
+        process_id: "300"
+        thread_id: "1"
+        keywords: ""
+        task: ""
+        opcode: ""
+        security_user_id: ""
+        event_data: [KeyValue { key: "CommandLine", value: "notepad.exe notes.txt" }]
+        user_data: []
+        xml: ""
+    }
+    let hits = run_sigma_rules(rules.view_of(), [ev_adcs, ev_comsvcs, ev_benign])
+    let saw_031 = false
+    let saw_035 = false
+    let saw_benign = false
+    for h in hits {
+        if h.rule_id == "001a2b3c-4886-4000-8000-000000000031" { saw_031 = true }
+        if h.rule_id == "001a2b3c-1003-4000-8000-000000000035" { saw_035 = true }
+        if h.record_id == 3u64 { saw_benign = true }
+    }
+    assert saw_031
+    assert saw_035
+    assert !saw_benign
+
+    let rep = ScanReport {
+        source_name: "a<b&c>.evtx"
+        file_header: EvtxFileHeader {
+            valid_magic: true
+            first_chunk_number: 0u64
+            last_chunk_number: 0u64
+            next_record_id: 4u64
+            header_size: 128u32
+            minor_version: 1u16
+            major_version: 3u16
+            header_block_size: 4096u16
+            chunk_count: 1u16
+            flags: 0u32
+            is_dirty: false
+            is_full: false
+            stored_checksum: 0u32
+            computed_checksum: 0u32
+            checksum_ok: true
+            file_size: 4096u64
+            trailing_bytes: 0u64
+        }
+        chunks: []
+        events: []
+        anomalies: []
+        sigma_hits: hits
+        correlations: []
+        stats: ParseStats {
+            total_chunks: 1u64
+            valid_chunks: 1u64
+            truncated_chunks: 0u64
+            bad_crc_chunks: 0u64
+            allocated_records: 3u64
+            slack_records: 0u64
+            recovered_records: 0u64
+            record_errors: 0u64
+            template_budget_blocks: 0u64
+            binxml_depth_blocks: 0u64
+            cycle_stops: 0u64
+            record_id_gaps: 0u64
+            timestomp_anomalies: 0u64
+            log_clear_events: 0u64
+            events_truncated: false
+        }
+        rules_loaded: 38u64
+        warnings: []
+    }
+    let jx = match render_report(rep, "junit") {
+        .Ok(s) => s
+        .Err(_) => ""
+    }
+    assert jx.contains("<testsuites name=\"blood-evtx\">")
+    assert jx.contains("a&lt;b&amp;c&gt;.evtx")
+    assert jx.contains("&lt;out&gt;")
+    assert jx.contains("001a2b3c-4886-4000-8000-000000000031")
+    assert jx.contains("001a2b3c-1003-4000-8000-000000000035")
+
+    let clean_rep = rep.clone()
+    clean_rep.sigma_hits = []
+    let jclean = match render_report(clean_rep, "junit") {
+        .Ok(s) => s
+        .Err(_) => ""
+    }
+    assert jclean.contains("tests=\"1\" failures=\"0\"")
+    assert jclean.contains("EVTX-CLEAN")
 }

@@ -1,6 +1,6 @@
 // Unified pure-Blood facade for blood-evtx (deps: [], caps: []).
 
-pub const VERSION: str = "0.10.1"
+pub const VERSION: str = "0.11.0"
 
 pub fn render_report(report: ScanReport, fmt: str) -> Result<str, str> {
     let f = std.text.ascii_lower_str(fmt.trim())
@@ -20,7 +20,8 @@ pub fn render_report(report: ScanReport, fmt: str) -> Result<str, str> {
         "correlate" => .Ok(emit_correlations_text(report))
         "correlate-json" => .Ok(emit_correlations_json(report))
         "html" => .Ok(emit_html(report))
-        _ => .Err("unsupported format '$fmt' (expected summary|json|jsonl|csv|sarif|xml|timeline|anomalies|proctree|proctree-json|correlate|correlate-json|html)")
+        "junit" => .Ok(emit_junit(report))
+        _ => .Err("unsupported format '$fmt' (expected summary|json|jsonl|csv|sarif|xml|timeline|anomalies|proctree|proctree-json|correlate|correlate-json|html|junit)")
     }
 }
 

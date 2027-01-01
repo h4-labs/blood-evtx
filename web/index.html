@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:;">
-<title>blood-evtx v0.10.1 — Offline Zero-Import EVTX Forensics Workbench</title>
+<title>blood-evtx v0.11.0 — Offline Zero-Import EVTX Forensics Workbench</title>
 <style>
   :root { --bg:#0d1117; --panel:#161b22; --line:#30363d; --fg:#e6edf3; --dim:#8b949e; --accent:#f85149; --ok:#3fb950; --warn:#d29922; --hi:#ff7b72; --blue:#58a6ff; }
   * { box-sizing:border-box; }
@@ -45,7 +45,7 @@
 </head>
 <body>
 <header>
-  <div class="brand">blood-evtx <span class="badge">v0.10.1</span> <span class="badge ok" id="wasmBadge">loading wasm...</span></div>
+  <div class="brand">blood-evtx <span class="badge">v0.11.0</span> <span class="badge ok" id="wasmBadge">loading wasm...</span></div>
   <div><span class="badge">0 WASM imports</span> <span class="badge">caps: [] core</span> <span class="badge">100% offline</span></div>
 </header>
 <main>
@@ -76,7 +76,7 @@
   <section id="panel-export" class="hidden"></section>
 
   <footer>
-    blood-evtx — Pure Blood <code>0.0.28</code> (<code>deps: []</code>, <code>caps: []</code> core; 0-import <code>wasm32</code>). Pre-alpha forensic workbench; verify acquisition hashes independently. Strict CSP, zero external requests.
+    blood-evtx — Pure Blood <code>0.0.29</code> (<code>deps: []</code>, <code>caps: []</code> core; 0-import <code>wasm32</code>). Pre-alpha forensic workbench; verify acquisition hashes independently. Strict CSP, zero external requests.
   </footer>
 </main>
 <script>
@@ -223,6 +223,7 @@ Rules loaded: ${st.rules_loaded}  Record errors: ${st.record_errors}  ID gaps: $
         <button class="btn" data-fmt="timeline">Timeline Markdown</button>
         <button class="btn" data-fmt="proctree-json">Process Tree JSON</button>
         <button class="btn" data-fmt="html">HTML Dossier</button>
+        <button class="btn" data-fmt="junit">JUnit XML</button>
         <button class="btn" data-fmt="xml">Event XML</button>
         <button class="btn" id="dlBtn">Download</button>
       </div>
@@ -238,7 +239,7 @@ Rules loaded: ${st.rules_loaded}  Record errors: ${st.record_errors}  ID gaps: $
     });
     $("dlBtn").onclick = () => {
       if (!currentExport.text) currentExport.text = callWasm(lastBytes, lastName, currentExport.fmt);
-      const ext = currentExport.fmt === "timeline" ? "md" : currentExport.fmt;
+      const ext = currentExport.fmt === "timeline" ? "md" : (currentExport.fmt === "junit" ? "xml" : currentExport.fmt);
       const mime = currentExport.fmt === "html" ? "text/html;charset=utf-8" : "text/plain;charset=utf-8";
       const blob = new Blob([currentExport.text], { type: mime });
       const a = document.createElement("a");
