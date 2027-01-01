@@ -7,6 +7,18 @@ import sys
 BIN = sys.argv[1]
 EVTX = sys.argv[2]
 
+live = subprocess.Popen([BIN, "mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+try:
+    live.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 99, "method": "initialize", "params": {"protocolVersion": "2026-07-28"}}) + "\n")
+    live.stdin.flush()
+    first = json.loads(live.stdout.readline())
+    assert first["id"] == 99 and first["result"]["serverInfo"]["version"] == "0.10.1", first
+    live.stdin.close()
+    assert live.wait(timeout=10) == 0
+finally:
+    if live.poll() is None:
+        live.kill()
+
 reqs = [
     {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2026-07-28"}},
     {"jsonrpc": "2.0", "method": "notifications/initialized"},
@@ -34,7 +46,7 @@ by_id = {m.get("id"): m for m in msgs}
 
 assert len(msgs) == 16, f"expected 16 responses, got {len(msgs)}: {lines}"
 assert by_id[1]["result"]["serverInfo"]["name"] == "blood-evtx"
-assert by_id[1]["result"]["serverInfo"]["version"] == "0.10.0"
+assert by_id[1]["result"]["serverInfo"]["version"] == "0.10.1"
 assert by_id[1]["result"]["protocolVersion"] == "2026-07-28"
 tools = [t["name"] for t in by_id[2]["result"]["tools"]]
 assert len(tools) == 9, f"expected 9 tools, got {tools}"
@@ -62,4 +74,4 @@ assert by_id[14]["error"]["code"] == -32601
 assert by_id[15]["error"]["code"] == -32600
 parse_errs = [m for m in msgs if m.get("id") is None and m.get("error", {}).get("code") == -32700]
 assert len(parse_errs) == 1, f"expected -32700 parse error, got {msgs[-2:]}"
-print(f"MCP STDIO SUITE PASSED: 16/16 checks (9 tools, html dossier, errors -32600/-32601/-32602/-32700)")
+print(f"MCP STDIO SUITE PASSED: 17/17 checks (streaming stdio, 9 tools, html dossier, errors -32600/-32601/-32602/-32700)")

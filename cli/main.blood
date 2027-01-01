@@ -77,10 +77,6 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
                 std.sys.Stdio.eprintln("blood-evtx: I/O error in MCP server")
                 1u8
             }
-            std.Malformed { .. } => {
-                std.sys.Stdio.eprintln("blood-evtx: invalid UTF-8 in MCP input")
-                1u8
-            }
         }
         return mcp_res
     }
