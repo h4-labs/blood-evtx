@@ -391,3 +391,162 @@ pub fn emit_process_tree_json(r: ScanReport) -> str {
     out.push_str("]}")
     try { out.to_str()? } catch { std.Malformed { .. } => "{}" }
 }
+
+pub const MAX_SVG_PROCS: u64 = 48u64
+
+fn pt_trunc_ascii(s: str, max_len: u64) -> str {
+    if s.len() <= max_len { return s.clone() }
+    let end = if max_len > 2u64 { max_len - 2u64 } else { max_len }
+    loop {
+        if end > 0u64 && !s.is_char_boundary(end) { end -= 1u64; continue }
+        break
+    }
+    "${s[0u64..end]}.."
+}
+
+fn pt_node_alert_rank(alerts: [ProcessAlert], node_idx: u64) -> (u8, str) {
+    let best_rk: u8 = 0u8
+    let best_id = ""
+    for a in alerts {
+        if a.node_index == node_idx {
+            let rk = severity_rank(a.severity)
+            if rk > best_rk {
+                best_rk = rk
+                best_id = a.rule_id.clone()
+            }
+        }
+    }
+    (best_rk, best_id)
+}
+
+pub fn emit_process_tree_svg_into(mut out: std.bytes.Bytes, pt: ProcessTreeReport) {
+    let n_total = pt.nodes.len()
+    // Iterative DFS order from roots (then any cycle leftovers) recording (node_idx, depth).
+    let order_idx: Vec<u64> = []
+    let order_depth: Vec<u64> = []
+    let visited = Vec.filled<bool>(n_total, false)
+    let stk_i: Vec<u64> = []
+    let stk_d: Vec<u64> = []
+
+    let ri = pt.roots.len()
+    while ri > 0u64 {
+        ri -= 1u64
+        stk_i.push(pt.roots[ri])
+        stk_d.push(0u64)
+    }
+    for pass in 0u64..2u64 {
+        if pass == 1u64 {
+            for k in 0u64..n_total {
+                if !visited[k] {
+                    stk_i.push(k)
+                    stk_d.push(0u64)
+                }
+            }
+        }
+        while stk_i.len() > 0u64 && order_idx.len() < MAX_SVG_PROCS {
+            let idx = try { stk_i.pop()? } catch { std.NotFound { .. } => break }
+            let dep = try { stk_d.pop()? } catch { std.NotFound { .. } => 0u64 }
+            if idx >= n_total || visited[idx] { continue }
+            visited[idx] = true
+            order_idx.push(idx)
+            order_depth.push(if dep > 10u64 { 10u64 } else { dep })
+            let ch = pt.nodes[idx].children
+            let ci = ch.len()
+            while ci > 0u64 {
+                ci -= 1u64
+                if !visited[ch[ci]] {
+                    stk_i.push(ch[ci])
+                    stk_d.push(dep + 1u64)
+                }
+            }
+        }
+    }
+
+    let shown = order_idx.len()
+    let row_by_node = Vec.filled<i64>(n_total, -1i64)
+    let max_dep: u64 = 0u64
+    for r in 0u64..shown {
+        row_by_node[order_idx[r]] = r.to_i64()
+        if order_depth[r] > max_dep { max_dep = order_depth[r] }
+    }
+
+    let card_w: u64 = 320u64
+    let card_h: u64 = 42u64
+    let indent_x: u64 = 28u64
+    let row_h: u64 = 52u64
+    let pad_x: u64 = 18u64
+    let pad_top: u64 = 44u64
+    let svg_w = pad_x * 2u64 + max_dep * indent_x + card_w + 40u64
+    let eff_w = if svg_w < 680u64 { 680u64 } else { svg_w }
+    let eff_rows = if shown == 0u64 { 1u64 } else { shown }
+    let svg_h = pad_top + eff_rows * row_h + 36u64
+
+    out.push_str("<svg xmlns=\"http://www.w3.org/2000/svg\" role=\"img\" aria-label=\"process lineage tree\" viewBox=\"0 0 ${eff_w} ${svg_h}\" width=\"${eff_w}\" height=\"${svg_h}\" style=\"background:#0d1117;border:1px solid #30363d;border-radius:8px\">")
+    out.push_str("<text x=\"18\" y=\"25\" fill=\"#e6edf3\" font-family=\"ui-monospace,monospace\" font-size=\"12\" font-weight=\"700\">Process Lineage: ${html_escape(pt.source_name)} | nodes=${shown}/${n_total} | roots=${pt.roots.len()} | alerts=${pt.alerts.len()}</text>")
+
+    if shown == 0u64 {
+        out.push_str("<text x=\"18\" y=\"68\" fill=\"#8b949e\" font-family=\"ui-monospace,monospace\" font-size=\"11\">No Sysmon EventID 1 or Security EventID 4688 records present.</text>")
+        out.push_str("</svg>")
+        return
+    }
+
+    // Draw parent->child connector curves.
+    for r in 0u64..shown {
+        let idx = order_idx[r]
+        let p_idx = pt.nodes[idx].parent_index
+        if p_idx < 0i64 || p_idx.to_u64() >= n_total { continue }
+        let pr = row_by_node[p_idx.to_u64()]
+        if pr < 0i64 { continue }
+        let pr_u = pr.to_u64()
+        let x1 = pad_x + order_depth[pr_u] * indent_x + 14u64
+        let y1 = pad_top + pr_u * row_h + card_h
+        let x2 = pad_x + order_depth[r] * indent_x
+        let y2 = pad_top + r * row_h + card_h / 2u64
+        let ark = pt_node_alert_rank(pt.alerts.view_of(), idx).0
+        let ecol = if ark >= 3u8 { "#f85149" } else if ark == 2u8 { "#d29922" } else { "#484f58" }
+        out.push_str("<path data-edge=\"spawns\" d=\"M${x1},${y1} L${x1},${y2} L${x2},${y2}\" fill=\"none\" stroke=\"$ecol\" stroke-width=\"1.5\"/>")
+    }
+
+    // Draw node cards.
+    for r in 0u64..shown {
+        let idx = order_idx[r]
+        let n = pt.nodes[idx]
+        let x = pad_x + order_depth[r] * indent_x
+        let y = pad_top + r * row_h
+        let al = pt_node_alert_rank(pt.alerts.view_of(), idx)
+        let prov = provenance_str(n.provenance)
+        let is_carved = n.provenance != .Allocated
+        let border = if al.0 >= 3u8 { "#f85149" } else if al.0 == 2u8 { "#d29922" } else if is_carved { "#bc8cff" } else { "#30363d" }
+        let fill = if al.0 >= 3u8 { "#2d1418" } else if al.0 == 2u8 { "#2b2110" } else if is_carved { "#211630" } else { "#161b22" }
+        let dash = if is_carved { " stroke-dasharray=\"4,2\"" } else { "" }
+        let base_lbl = if n.image.len() > 0u64 { pt_trunc_ascii(n.image, 36u64) } else { "(unnamed)" }
+        let sub_lbl = "pid=${n.process_id} ppid=${n.parent_pid} EID=${n.source_event_id} ${pt_trunc_ascii(n.command_line, 26u64)}"
+        out.push_str("<g data-provenance=\"${html_escape(prov)}\" data-pid=\"${n.process_id}\"><title>${html_escape(n.image)} | ${html_escape(n.command_line)} (${html_escape(prov)})</title>")
+        out.push_str("<rect x=\"$x\" y=\"$y\" width=\"$card_w\" height=\"$card_h\" rx=\"6\" fill=\"$fill\" stroke=\"$border\" stroke-width=\"1.5\"$dash/>")
+        out.push_str("<text x=\"${x + 10u64}\" y=\"${y + 17u64}\" fill=\"#e6edf3\" font-family=\"ui-monospace,monospace\" font-size=\"10.5\" font-weight=\"700\">${html_escape(base_lbl)}</text>")
+        out.push_str("<text x=\"${x + 10u64}\" y=\"${y + 33u64}\" fill=\"#8b949e\" font-family=\"ui-monospace,monospace\" font-size=\"9.5\">${html_escape(sub_lbl)}</text>")
+        if al.1.len() > 0u64 {
+            let px = x + card_w - 66u64
+            let pcol = if al.0 >= 3u8 { "#f85149" } else { "#d29922" }
+            out.push_str("<rect x=\"$px\" y=\"${y + 6u64}\" width=\"60\" height=\"13\" rx=\"3\" fill=\"$pcol\"/>")
+            out.push_str("<text x=\"${px + 30u64}\" y=\"${y + 15u64}\" text-anchor=\"middle\" fill=\"#0d1117\" font-family=\"ui-monospace,monospace\" font-size=\"7.5\" font-weight=\"700\">${html_escape(al.1)}</text>")
+        } else if is_carved {
+            let px = x + card_w - 50u64
+            let plbl = if n.provenance == .Slack { "SLACK" } else { "RECOV" }
+            out.push_str("<rect x=\"$px\" y=\"${y + 6u64}\" width=\"44\" height=\"13\" rx=\"3\" fill=\"#bc8cff\"/>")
+            out.push_str("<text x=\"${px + 22u64}\" y=\"${y + 15u64}\" text-anchor=\"middle\" fill=\"#0d1117\" font-family=\"ui-monospace,monospace\" font-size=\"7.5\" font-weight=\"700\">$plbl</text>")
+        }
+        out.push_str("</g>")
+    }
+
+    let ly = svg_h - 14u64
+    out.push_str("<text x=\"18\" y=\"$ly\" fill=\"#8b949e\" font-family=\"ui-monospace,monospace\" font-size=\"10\">Legend: <tspan fill=\"#f85149\">PTREE high/crit</tspan> · <tspan fill=\"#d29922\">PTREE medium</tspan> · <tspan fill=\"#bc8cff\">carved SLACK/RECOV</tspan></text>")
+    out.push_str("</svg>")
+}
+
+pub fn emit_process_tree_svg(r: ScanReport) -> str {
+    let pt = build_process_tree(r)
+    let out = std.bytes.Bytes.with_capacity(2048u64)
+    emit_process_tree_svg_into(mut out, pt)
+    std.text.from_utf8_lossy(out.view_of())
+}

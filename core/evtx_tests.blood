@@ -828,3 +828,63 @@ test "junit xml emitter and v0.11.0 sigma rules" {
     assert jclean.contains("tests=\"1\" failures=\"0\"")
     assert jclean.contains("EVTX-CLEAN")
 }
+
+test "v0.12.0 proctree SVG renders lineage alerts, carved SLACK badges, and escapes XSS" {
+    let ev1 = EvtxEvent {
+        chunk_index: 0u64, file_offset: 512u64, record_id: 1u64, written_filetime: 0u64, written_time: "2027-01-01T00:00:00Z",
+        provenance: .Allocated, event_id: 1u32, event_id_qualifiers: "", level: "4",
+        channel: "Microsoft-Windows-Sysmon/Operational", provider: "Sysmon", computer: "DC01",
+        time_created: "2027-01-01T00:00:00Z", time_created_filetime: 0u64, process_id: "100", thread_id: "1",
+        keywords: "", task: "", opcode: "", security_user_id: "",
+        event_data: [
+            KeyValue { key: "ProcessId", value: "100" },
+            KeyValue { key: "ParentProcessId", value: "4" },
+            KeyValue { key: "Image", value: "C:\\Program Files\\Office\\WINWORD.EXE" },
+            KeyValue { key: "CommandLine", value: "winword.exe doc.docx" },
+        ],
+        user_data: [], xml: ""
+    }
+    let ev2 = EvtxEvent {
+        chunk_index: 0u64, file_offset: 1024u64, record_id: 2u64, written_filetime: 0u64, written_time: "2027-01-01T00:00:01Z",
+        provenance: .Slack, event_id: 1u32, event_id_qualifiers: "", level: "4",
+        channel: "Microsoft-Windows-Sysmon/Operational", provider: "Sysmon", computer: "DC01",
+        time_created: "2027-01-01T00:00:01Z", time_created_filetime: 0u64, process_id: "200", thread_id: "1",
+        keywords: "", task: "", opcode: "", security_user_id: "",
+        event_data: [
+            KeyValue { key: "ProcessId", value: "200" },
+            KeyValue { key: "ParentProcessId", value: "100" },
+            KeyValue { key: "ParentImage", value: "C:\\Program Files\\Office\\WINWORD.EXE" },
+            KeyValue { key: "Image", value: "C:\\Windows\\System32\\powershell.exe" },
+            KeyValue { key: "CommandLine", value: "powershell.exe -enc <script>&1" },
+        ],
+        user_data: [], xml: ""
+    }
+    let rep = ScanReport {
+        source_name: "host<x>.evtx",
+        file_header: EvtxFileHeader {
+            valid_magic: true, first_chunk_number: 0u64, last_chunk_number: 0u64, next_record_id: 3u64,
+            header_size: 128u32, minor_version: 1u16, major_version: 3u16, header_block_size: 4096u16,
+            chunk_count: 1u16, flags: 0u32, is_dirty: false, is_full: false,
+            stored_checksum: 0u32, computed_checksum: 0u32, checksum_ok: true, file_size: 69632u64, trailing_bytes: 0u64
+        },
+        chunks: [], events: [ev1, ev2], anomalies: [], sigma_hits: [], correlations: [],
+        stats: ParseStats {
+            total_chunks: 1u64, valid_chunks: 1u64, truncated_chunks: 0u64, bad_crc_chunks: 0u64,
+            allocated_records: 1u64, slack_records: 1u64, recovered_records: 0u64, record_errors: 0u64,
+            template_budget_blocks: 0u64, binxml_depth_blocks: 0u64, cycle_stops: 0u64, record_id_gaps: 0u64,
+            timestomp_anomalies: 0u64, log_clear_events: 0u64, events_truncated: false
+        },
+        rules_loaded: 38u64, warnings: []
+    }
+    let svg = match render_report(rep, "proctree-svg") { .Ok(s) => s, .Err(_) => "" }
+    assert svg.contains("aria-label=\"process lineage tree\"")
+    assert svg.contains("data-edge=\"spawns\"")
+    assert svg.contains("data-provenance=\"slack\"")
+    assert svg.contains("PTREE-001")
+    assert svg.contains("host&lt;x&gt;.evtx")
+    assert !svg.contains("<script")
+    let html = emit_html(rep)
+    assert html.contains("Process Lineage Tree (SVG)")
+    assert html.contains("aria-label=\"process lineage tree\"")
+    assert !html.contains("<script")
+}
