@@ -74,8 +74,13 @@ if (evtxPath && fs.existsSync(evtxPath)) {
   assert.ok(rep.stats.allocated_records + rep.stats.slack_records > 0);
   const pt = JSON.parse(await runCall(evtx, evtxPath, "proctree-json"));
   assert.equal(pt.schema, "blood-evtx-proctree/v1");
-  console.log(`PASS [4/4]: real EVTX + proctree in 0-import wasm32 (alloc=${rep.stats.allocated_records}, slack=${rep.stats.slack_records}, sigma=${rep.sigma_hits.length}, anom=${rep.anomalies.length}, procs=${pt.nodes.length}, alerts=${pt.alerts.length})`);
+  const htmlOut = await runCall(evtx, evtxPath, "html");
+  assert.ok(htmlOut.includes("default-src 'none'; style-src 'unsafe-inline';"));
+  assert.ok(htmlOut.includes("<svg") && !htmlOut.includes("<script"));
+  console.log(`PASS [4/4]: real EVTX + proctree + html in 0-import wasm32 (alloc=${rep.stats.allocated_records}, slack=${rep.stats.slack_records}, sigma=${rep.sigma_hits.length}, anom=${rep.anomalies.length}, procs=${pt.nodes.length}, alerts=${pt.alerts.length}, html=${htmlOut.length}B)`);
 } else {
-  console.log(`PASS [4/4]: skipped real EVTX (no file arg)`);
+  const htmlOut = await runCall(new Uint8Array([1, 2, 3, 4]), "bad.evtx", "html");
+  assert.ok(htmlOut.includes("default-src 'none'; style-src 'unsafe-inline';") && !htmlOut.includes("<script"));
+  console.log(`PASS [4/4]: html dossier verified on fallback input (no file arg)`);
 }
 console.log("ALL WASM32 NODE RUNTIME TESTS PASSED");

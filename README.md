@@ -10,7 +10,7 @@ Zero-authority Windows EVTX parser, chunk-slack carver, anti-forensic tamper det
   - `chunk_walker`: `570` adversarial `(offset, record_size)` transitions verified strictly monotonic (`mutant_caught=true`).
   - `cache_cycles`: all `625` directed 4-node pointer graphs (`2,500` start states) verified terminating (`mutant_caught=true`).
   - `expansion_budget`: shallow DAG (Billion Laughs / CWE-776), wide-template, and depth-33 cases strictly bounded (`mutant_caught=true`).
-- **Freestanding zero-import WebAssembly workbench (`wasm/`):** compiles bit-for-bit reproducibly to `blood-evtx.wasm` (**0 host imports**, `657,558 B` raw), powering the 7-tab offline drag-and-drop workbench at [h4-labs.github.io/blood-evtx](https://h4-labs.github.io/blood-evtx/) (`web/index.html`, strict CSP, zero bytes leave the browser).
+- **Freestanding zero-import WebAssembly workbench (`wasm/`):** compiles bit-for-bit reproducibly to `blood-evtx.wasm` (**0 host imports**, `722,220 B` raw), powering the 7-tab offline drag-and-drop workbench at [h4-labs.github.io/blood-evtx](https://h4-labs.github.io/blood-evtx/) (`web/index.html`, strict CSP, zero bytes leave the browser, built-in HTML dossier export).
 - **Forensic & defensive hardening:**
   - Pure-Blood IEEE 802.3 CRC32 verification for `ElfFile\0` headers and every `ElfChnk\0` header + events region.
   - Chunk-slack carving past `free_space_offset` with keyed `std.SecureMap` (SipHash-1-3) deduplication, stale-template GUID prefix validation, and readable `EventID`/`Channel` gating (`provenance: "allocated" | "slack" | "recovered"`).
@@ -19,20 +19,21 @@ Zero-authority Windows EVTX parser, chunk-slack carver, anti-forensic tamper det
   - Chronologically sorted unified Markdown `timeline` merging Sigma hits with timestamp-linked anomalies via bottom-up merge sort (`O(n log n)`).
   - Exact 100-ns Windows `FILETIME` ISO-8601 UTC formatting, braced uppercase GUIDs, multi-subauthority SIDs (`S-1-...`), surrogate-safe UTF-16LE, and Windows-1252 decoding.
   - Per-record `ExpansionBudget` (`MAX_TEMPLATE_EXPANSIONS = 4096`, `MAX_EXPANDED_TOKENS = 65536`), `MAX_BINXML_DEPTH = 32`, and cyclic template-reference guards (`EVTX-TAMPER-007`).
+  - Standalone zero-script HTML forensics dossier (`--format html`): strict CSP (`default-src 'none'; style-src 'unsafe-inline';`), full HTML escaping, KPI cards, inline SVG severity bar chart, and bounded (64-row) Correlations, Process Tree alerts, Sigma v2 hits, Anomalies, and Chunk Integrity tables.
   - CWE-1236 spreadsheet formula neutralization in CSV exports.
 
 > **Note:** Blood `0.0.28` is pre-alpha and `blood-evtx` is pre-1.0 (`v0.x`). Always preserve original forensic images and verify acquisition hashes independently.
 
-## Verified metrics (`v0.9.1`)
+## Verified metrics (`v0.10.0`)
 
 | Metric | Value |
 | --- | --- |
-| Release binary (`blood-evtx`) | `879,104 B`, ELF64 PIE |
-| WebAssembly (`blood-evtx.wasm`) | `657,558 B` raw, **0 host imports**, reproducible SHA-256 `35a06b3e23dcf6f33903623866d90f2874f79b65734d0f254ab5d2fabb0db3a0` |
+| Release binary (`blood-evtx`) | `939,072 B`, ELF64 PIE |
+| WebAssembly (`blood-evtx.wasm`) | `722,220 B` raw, **0 host imports**, reproducible SHA-256 `d251cb43f0083c0d66c0f8e89fbfcaab5b6c7c441f49f84f80565ce6f67866e5` |
 | Compiler checks (`blood check`, `blood lint`) | `ok: check`, **`0` lint findings** (`0` errors, `0` warnings, `0` advice) |
-| Unit, formal model, and property tests | `25/25` pass (`blood test`, incl. `30` Sigma v2 rules, `EVTX-CORR-001..015`, ReDoS, `|re`, process tree, timeline sort) + `3/3` × `50` seeds (`150` cases) |
+| Unit, formal model, and property tests | `26/26` pass (`BLOOD_NO_VERDICT_CACHE=1 blood test`, incl. `30` Sigma v2 rules, `EVTX-CORR-001..015`, ReDoS, `|re`, process tree, timeline sort, zero-script HTML XSS test) + `3/3` × `20` seeds |
 | Compile-time capability leak controls | `9/9` rejected with `service_wiring` |
-| MCP stdio test suite | `15/15` checks pass (protocol `2026-07-28`, **9** read-only tools, JSON-RPC errors `-32600/-32601/-32602/-32700`) |
+| MCP stdio test suite | `16/16` checks pass (protocol `2026-07-28`, **9** read-only tools, HTML dossier, JSON-RPC errors `-32600/-32601/-32602/-32700`) |
 | Multi-host corpus throughput | `220` files (`53.28 MiB`) in `1.34s` (`39.9 MiB/s`), `0` errors; `55` stress files (`13.32 MiB`) in `0.24s` (`55.6 MiB/s`) |
 | Self-audit via `h4-labs/blood-sbom` | `blood_evtx_core`: `none/none`, `blood_evtx_wasm`: `none/none`, `blood_evtx`: `Env,Fs,Stdio` (`0` over-privileged) |
 
@@ -72,6 +73,7 @@ blood build main --release -o blood-evtx
 # Inspect integrity, carve deleted slack records, detect Sigma v2 + anomalies
 ./blood-evtx info Security.evtx --format summary
 ./blood-evtx detect Security.evtx --format sarif
+./blood-evtx detect Security.evtx --format html > dossier.html
 ./blood-evtx carve Security.evtx --format jsonl
 ./blood-evtx anomalies Security.evtx --skew-secs 60 --format json
 ./blood-evtx timeline Security.evtx --rules ./custom-sigma-rules/
