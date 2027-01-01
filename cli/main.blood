@@ -18,7 +18,7 @@ fn usage() needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("  blood-evtx timeline <FILE.evtx> [--rules FILE|DIR] [--no-slack]")
     std.sys.Stdio.eprintln("  blood-evtx proc-tree <FILE.evtx> [--format text|json] [--no-slack]")
     std.sys.Stdio.eprintln("  blood-evtx correlate <FILE.evtx> [--format text|json|sarif] [--no-slack]")
-    std.sys.Stdio.eprintln("  blood-evtx diff <BASE.json> <HEAD.json> [--format summary|json|md|svg] [--fail-on-regression]")
+    std.sys.Stdio.eprintln("  blood-evtx diff <BASE.json> <HEAD.json> [--format summary|json|md|svg|sarif|junit] [--fail-on-regression]")
     std.sys.Stdio.eprintln("  blood-evtx scan-dir <DIR> [--format summary|json] [--rules FILE|DIR] [--no-slack]")
     std.sys.Stdio.eprintln("  blood-evtx verify-models")
     std.sys.Stdio.eprintln("  blood-evtx rules [--format json]")
