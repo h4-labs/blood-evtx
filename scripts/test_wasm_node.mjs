@@ -166,7 +166,15 @@ assert.equal(diffSarif.runs[0].results.length, 3);
 assert.match(diffSarif.runs[0].results[0].partialFingerprints.primaryLocationLineHash, /^[0-9a-f]{64}$/);
 const diffJunit = await runDiffCall(baseRep, headRep, "junit");
 assert.ok(diffJunit.includes('<testsuites name="blood-evtx-diff" tests="4" failures="3"') && !diffJunit.includes("<script>"));
-console.log(`PASS [5/6]: bevtx_diff JSON + SVG + SARIF 2.1.0 + JUnit XML (verdict=${diffJson.verdict}, intro=${diffJson.introduced_count}, fixed=${diffJson.fixed_count}, svg=${diffSvg.length}B)`);
+const diffIntoto = JSON.parse(await runDiffCall(baseRep, headRep, "intoto"));
+assert.equal(diffIntoto._type, "https://in-toto.io/Statement/v1");
+assert.equal(diffIntoto.predicateType, "https://h4-labs.github.io/blood-evtx/predicates/evtx-diff/v1");
+assert.match(diffIntoto.subject[0].digest.sha256, /^[0-9a-f]{64}$/);
+const repIntoto = JSON.parse(await runCall(new Uint8Array([1, 2, 3, 4]), "bad.evtx", "intoto"));
+assert.equal(repIntoto._type, "https://in-toto.io/Statement/v1");
+assert.equal(repIntoto.predicateType, "https://h4-labs.github.io/blood-evtx/predicates/evtx-report/v1");
+assert.match(repIntoto.subject[0].digest.sha256, /^[0-9a-f]{64}$/);
+console.log(`PASS [5/6]: bevtx_diff JSON + SVG + SARIF 2.1.0 + JUnit XML + in-toto v1 (verdict=${diffJson.verdict}, intro=${diffJson.introduced_count}, fixed=${diffJson.fixed_count}, svg=${diffSvg.length}B)`);
 
 const diffErr = JSON.parse(await runDiffCall("{bad", headRep, "json"));
 assert.ok(typeof diffErr.error === "string" && diffErr.error.length > 0);

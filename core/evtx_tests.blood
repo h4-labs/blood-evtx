@@ -928,3 +928,38 @@ test "v0.14.0 evtx diff emits SARIF 2.1.0 and XML-escaped JUnit XML" {
     let jclean = match diff_evtx_report_bytes(clean.view_of(), clean.view_of(), "junit") { .Ok(s) => s, .Err(_) => { assert false; return } }
     assert jclean.contains("tests=\"1\" failures=\"0\"") && jclean.contains("name=\"DIFF-CLEAN\"")
 }
+
+test "v0.15.0 emits in-toto Statement v1 envelopes for report and diff with strict 64-hex digests" {
+    assert ed_is_hex64("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+    assert !ed_is_hex64("0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef")
+    assert !ed_is_hex64("deadbeef")
+    let base_j = std.bytes.of_str("{\"schema\":\"blood-evtx-report/v1\",\"source\":\"dc1.evtx\",\"sigma_hits\":[{\"rule_id\":\"SIG-OLD\",\"title\":\"Old\",\"level\":\"low\",\"computer\":\"DC01\",\"event_id\":1}],\"correlations\":[],\"anomalies\":[]}")
+    let head_j = std.bytes.of_str("{\"schema\":\"blood-evtx-report/v1\",\"source\":\"dc2.evtx\",\"sigma_hits\":[{\"rule_id\":\"SIG-NEW\",\"title\":\"New\",\"level\":\"high\",\"computer\":\"DC01\",\"event_id\":4688}],\"correlations\":[],\"anomalies\":[]}")
+    let it_diff = match diff_evtx_report_bytes(base_j.view_of(), head_j.view_of(), "intoto") { .Ok(s) => s, .Err(_) => { assert false; return } }
+    assert it_diff.contains("\"_type\":\"https://in-toto.io/Statement/v1\"")
+    assert it_diff.contains("\"predicateType\":\"https://h4-labs.github.io/blood-evtx/predicates/evtx-diff/v1\"")
+    assert it_diff.contains("\"coreCaps\":[]") && it_diff.contains("\"regressionScore\":200")
+    assert it_diff.contains("\"blood-evtx-diff/v1:dc1.evtx->dc2.evtx\"")
+
+    let rep = ScanReport {
+        source_name: "sec.evtx",
+        file_header: EvtxFileHeader {
+            valid_magic: true, first_chunk_number: 0u64, last_chunk_number: 0u64, next_record_id: 2u64,
+            header_size: 128u32, minor_version: 1u16, major_version: 3u16, header_block_size: 4096u16,
+            chunk_count: 1u16, flags: 0u32, is_dirty: false, is_full: false,
+            stored_checksum: 0u32, computed_checksum: 0u32, checksum_ok: true, file_size: 69632u64, trailing_bytes: 0u64
+        },
+        chunks: [], events: [], anomalies: [], sigma_hits: [], correlations: [],
+        stats: ParseStats {
+            total_chunks: 1u64, valid_chunks: 1u64, truncated_chunks: 0u64, bad_crc_chunks: 0u64,
+            allocated_records: 1u64, slack_records: 0u64, recovered_records: 0u64, record_errors: 0u64,
+            template_budget_blocks: 0u64, binxml_depth_blocks: 0u64, cycle_stops: 0u64, record_id_gaps: 0u64,
+            timestomp_anomalies: 0u64, log_clear_events: 0u64, events_truncated: false
+        },
+        rules_loaded: 38u64, warnings: []
+    }
+    let it_rep = match render_report(rep, "intoto") { .Ok(s) => s, .Err(_) => { assert false; return } }
+    assert it_rep.contains("\"_type\":\"https://in-toto.io/Statement/v1\"")
+    assert it_rep.contains("\"predicateType\":\"https://h4-labs.github.io/blood-evtx/predicates/evtx-report/v1\"")
+    assert it_rep.contains("\"blood-evtx-report/v1:sec.evtx\"") && it_rep.contains("\"coreCaps\":[]")
+}

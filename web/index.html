@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:;">
-<title>blood-evtx v0.14.0 — Offline Zero-Import EVTX Forensics Workbench</title>
+<title>blood-evtx v0.15.0 — Offline Zero-Import EVTX Forensics Workbench</title>
 <style>
   :root { --bg:#0d1117; --panel:#161b22; --line:#30363d; --fg:#e6edf3; --dim:#8b949e; --accent:#f85149; --ok:#3fb950; --warn:#d29922; --hi:#ff7b72; --blue:#58a6ff; }
   * { box-sizing:border-box; }
@@ -45,7 +45,7 @@
 </head>
 <body>
 <header>
-  <div class="brand">blood-evtx <span class="badge">v0.14.0</span> <span class="badge ok" id="wasmBadge">loading wasm...</span></div>
+  <div class="brand">blood-evtx <span class="badge">v0.15.0</span> <span class="badge ok" id="wasmBadge">loading wasm...</span></div>
   <div><span class="badge">0 WASM imports</span> <span class="badge">caps: [] core</span> <span class="badge">100% offline</span></div>
 </header>
 <main>
@@ -82,6 +82,7 @@
       <button class="btn hidden" id="evtxDiffDlMd">Download Diff MD</button>
       <button class="btn hidden" id="evtxDiffDlSarif">Download Diff SARIF</button>
       <button class="btn hidden" id="evtxDiffDlJunit">Download Diff JUnit</button>
+      <button class="btn hidden" id="evtxDiffDlIntoto">Download Diff in-toto</button>
       <span class="status" id="evtxDiffStatus">Paste two blood-evtx-report/v1 JSON snapshots. Zero bytes leave your browser.</span>
     </div>
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:8px 0">
@@ -273,6 +274,7 @@ Rules loaded: ${st.rules_loaded}  Record errors: ${st.record_errors}  ID gaps: $
         <button class="btn" data-fmt="proctree-svg">Process Tree SVG</button>
         <button class="btn" data-fmt="html">HTML Dossier</button>
         <button class="btn" data-fmt="junit">JUnit XML</button>
+        <button class="btn" data-fmt="intoto">in-toto v1</button>
         <button class="btn" data-fmt="xml">Event XML</button>
         <button class="btn" id="dlBtn">Download</button>
       </div>
@@ -288,7 +290,7 @@ Rules loaded: ${st.rules_loaded}  Record errors: ${st.record_errors}  ID gaps: $
     });
     $("dlBtn").onclick = () => {
       if (!currentExport.text) currentExport.text = callWasm(lastBytes, lastName, currentExport.fmt);
-      const ext = currentExport.fmt === "timeline" ? "md" : (currentExport.fmt === "junit" ? "xml" : (currentExport.fmt.endsWith("-svg") ? "svg" : currentExport.fmt));
+      const ext = currentExport.fmt === "timeline" ? "md" : (currentExport.fmt === "junit" ? "xml" : (currentExport.fmt === "intoto" ? "intoto.jsonl" : (currentExport.fmt.endsWith("-svg") ? "svg" : currentExport.fmt)));
       const mime = currentExport.fmt === "html" ? "text/html;charset=utf-8" : (currentExport.fmt.endsWith("-svg") ? "image/svg+xml;charset=utf-8" : "text/plain;charset=utf-8");
       const blob = new Blob([currentExport.text], { type: mime });
       const a = document.createElement("a");
@@ -364,7 +366,7 @@ Rules loaded: ${st.rules_loaded}  Record errors: ${st.record_errors}  ID gaps: $
     } catch (err) { trapped = true; throw err; }
     finally { if (!trapped) { w.blood_free(bP, bL); w.blood_free(hP, hL); w.blood_free(fP, fL); w.blood_free(outP, outCap); } }
   }
-  let lastEvtxDiffSvg = "", lastEvtxDiffJson = "", lastEvtxDiffMd = "", lastEvtxDiffSarif = "", lastEvtxDiffJunit = "";
+  let lastEvtxDiffSvg = "", lastEvtxDiffJson = "", lastEvtxDiffMd = "", lastEvtxDiffSarif = "", lastEvtxDiffJunit = "", lastEvtxDiffIntoto = "";
   const dlEvtxDiff = (txt, mime, name) => {
     if (!txt) return;
     const a = document.createElement("a");
@@ -382,17 +384,18 @@ Rules loaded: ${st.rules_loaded}  Record errors: ${st.record_errors}  ID gaps: $
     while (box.firstChild) box.removeChild(box.firstChild);
     if (dj.error) {
       $("evtxDiffStatus").textContent = `Error: ${dj.error}`;
-      ["evtxDiffDlSvg","evtxDiffDlJson","evtxDiffDlMd","evtxDiffDlSarif","evtxDiffDlJunit"].forEach(id => $(id).classList.add("hidden"));
+      ["evtxDiffDlSvg","evtxDiffDlJson","evtxDiffDlMd","evtxDiffDlSarif","evtxDiffDlJunit","evtxDiffDlIntoto"].forEach(id => $(id).classList.add("hidden"));
       return;
     }
     lastEvtxDiffSvg = callDiffWasm(bTxt, hTxt, "svg");
     lastEvtxDiffMd = callDiffWasm(bTxt, hTxt, "md");
     lastEvtxDiffSarif = callDiffWasm(bTxt, hTxt, "sarif");
     lastEvtxDiffJunit = callDiffWasm(bTxt, hTxt, "junit");
+    lastEvtxDiffIntoto = callDiffWasm(bTxt, hTxt, "intoto");
     const doc = new DOMParser().parseFromString(lastEvtxDiffSvg, "image/svg+xml");
     if (doc && doc.documentElement && doc.documentElement.tagName.toLowerCase() === "svg" && !doc.querySelector("parsererror, script")) {
       box.appendChild(document.importNode(doc.documentElement, true));
-      ["evtxDiffDlSvg","evtxDiffDlJson","evtxDiffDlMd","evtxDiffDlSarif","evtxDiffDlJunit"].forEach(id => $(id).classList.remove("hidden"));
+      ["evtxDiffDlSvg","evtxDiffDlJson","evtxDiffDlMd","evtxDiffDlSarif","evtxDiffDlJunit","evtxDiffDlIntoto"].forEach(id => $(id).classList.remove("hidden"));
     }
     $("evtxDiffStatus").textContent = `verdict=${dj.verdict} | regression_score=${dj.regression_score}/1000 | +${dj.introduced_count} -${dj.fixed_count} =${dj.persisted_count}`;
   });
@@ -401,6 +404,7 @@ Rules loaded: ${st.rules_loaded}  Record errors: ${st.record_errors}  ID gaps: $
   $("evtxDiffDlMd").addEventListener("click", () => dlEvtxDiff(lastEvtxDiffMd, "text/markdown;charset=utf-8", "blood-evtx-diff.md"));
   $("evtxDiffDlSarif").addEventListener("click", () => dlEvtxDiff(lastEvtxDiffSarif, "application/sarif+json;charset=utf-8", "blood-evtx-diff.sarif"));
   $("evtxDiffDlJunit").addEventListener("click", () => dlEvtxDiff(lastEvtxDiffJunit, "application/xml;charset=utf-8", "blood-evtx-diff.junit.xml"));
+  $("evtxDiffDlIntoto").addEventListener("click", () => dlEvtxDiff(lastEvtxDiffIntoto, "application/json;charset=utf-8", "blood-evtx-diff.intoto.jsonl"));
 
   const dz = $("dropZone");
   dz.addEventListener("dragover", e => { e.preventDefault(); dz.classList.add("over"); });
