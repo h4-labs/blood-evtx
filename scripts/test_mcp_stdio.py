@@ -12,7 +12,7 @@ try:
     live.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 99, "method": "initialize", "params": {"protocolVersion": "2026-07-28"}}) + "\n")
     live.stdin.flush()
     first = json.loads(live.stdout.readline())
-    assert first["id"] == 99 and first["result"]["serverInfo"]["version"] == "0.14.0", first
+    assert first["id"] == 99 and first["result"]["serverInfo"]["version"] == "0.15.0", first
     live.stdin.close()
     assert live.wait(timeout=10) == 0
 finally:
@@ -33,7 +33,9 @@ reqs = [
     {"jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": {"name": "evtx_correlate", "arguments": {"path": EVTX, "format": "correlate-json"}}},
     {"jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": {"name": "evtx_explain_rule", "arguments": {"rule_id": "EVTX-CORR-001"}}},
     {"jsonrpc": "2.0", "id": 12, "method": "tools/call", "params": {"name": "evtx_detect_sigma", "arguments": {"path": EVTX, "format": "html"}}},
+    {"jsonrpc": "2.0", "id": 17, "method": "tools/call", "params": {"name": "evtx_detect_sigma", "arguments": {"path": EVTX, "format": "intoto"}}},
     {"jsonrpc": "2.0", "id": 16, "method": "tools/call", "params": {"name": "evtx_diff", "arguments": {"base_json": json.dumps({"schema": "blood-evtx-report/v1", "source": "a.evtx", "sigma_hits": [{"rule_id": "S1", "title": "PS<x>", "level": "high", "computer": "H1", "event_id": 1}], "correlations": [], "anomalies": []}), "head_json": json.dumps({"schema": "blood-evtx-report/v1", "source": "b.evtx", "sigma_hits": [], "correlations": [], "anomalies": []}), "format": "svg"}}},
+    {"jsonrpc": "2.0", "id": 18, "method": "tools/call", "params": {"name": "evtx_diff", "arguments": {"base_json": json.dumps({"schema": "blood-evtx-report/v1", "source": "a.evtx", "sigma_hits": [{"rule_id": "S1", "title": "PS<x>", "level": "high", "computer": "H1", "event_id": 1}], "correlations": [], "anomalies": []}), "head_json": json.dumps({"schema": "blood-evtx-report/v1", "source": "b.evtx", "sigma_hits": [], "correlations": [], "anomalies": []}), "format": "intoto"}}},
     {"jsonrpc": "2.0", "id": 13, "method": "tools/call", "params": {"name": "evtx_missing", "arguments": {}}},
     {"jsonrpc": "2.0", "id": 14, "method": "nope/method"},
     {"jsonrpc": "2.0", "id": 15},
@@ -45,9 +47,9 @@ lines = [ln for ln in proc.stdout.splitlines() if ln.strip()]
 msgs = [json.loads(ln) for ln in lines]
 by_id = {m.get("id"): m for m in msgs}
 
-assert len(msgs) == 17, f"expected 17 responses, got {len(msgs)}: {lines}"
+assert len(msgs) == 19, f"expected 19 responses, got {len(msgs)}: {lines}"
 assert by_id[1]["result"]["serverInfo"]["name"] == "blood-evtx"
-assert by_id[1]["result"]["serverInfo"]["version"] == "0.14.0"
+assert by_id[1]["result"]["serverInfo"]["version"] == "0.15.0"
 assert by_id[1]["result"]["protocolVersion"] == "2026-07-28"
 tools = [t["name"] for t in by_id[2]["result"]["tools"]]
 assert len(tools) == 10, f"expected 10 tools, got {tools}"
@@ -72,9 +74,15 @@ assert "default-src 'none'; style-src 'unsafe-inline';" in html_out
 assert "<script" not in html_out and "<svg" in html_out and "process lineage tree" in html_out
 dsvg = by_id[16]["result"]["content"][0]["text"]
 assert dsvg.startswith("<svg ") and 'data-verdict="remediated"' in dsvg and "PS&lt;x&gt;" in dsvg and "<script" not in dsvg.lower()
+it_rep = json.loads(by_id[17]["result"]["content"][0]["text"])
+assert it_rep["_type"] == "https://in-toto.io/Statement/v1" and it_rep["predicateType"].endswith("/evtx-report/v1")
+assert len(it_rep["subject"][0]["digest"]["sha256"]) == 64
+it_diff = json.loads(by_id[18]["result"]["content"][0]["text"])
+assert it_diff["_type"] == "https://in-toto.io/Statement/v1" and it_diff["predicateType"].endswith("/evtx-diff/v1")
+assert len(it_diff["subject"][0]["digest"]["sha256"]) == 64 and it_diff["predicate"]["fixedCount"] == 1
 assert by_id[13]["error"]["code"] == -32602
 assert by_id[14]["error"]["code"] == -32601
 assert by_id[15]["error"]["code"] == -32600
 parse_errs = [m for m in msgs if m.get("id") is None and m.get("error", {}).get("code") == -32700]
 assert len(parse_errs) == 1, f"expected -32700 parse error, got {msgs[-2:]}"
-print(f"MCP STDIO SUITE PASSED: 18/18 checks (streaming stdio, 10 tools, evtx_diff svg, html dossier, errors -32600/-32601/-32602/-32700)")
+print(f"MCP STDIO SUITE PASSED: 20/20 checks (streaming stdio, 10 tools, evtx_diff svg+intoto, report intoto, html dossier, errors -32600/-32601/-32602/-32700)")
