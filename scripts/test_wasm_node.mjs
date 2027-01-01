@@ -60,8 +60,8 @@ async function runCall(inputBytes, filename, fmt) {
 
 const rulesOut = JSON.parse(await runCall(new Uint8Array(0), "rules", "rules"));
 assert.equal(rulesOut.tamper_rules.length, 8);
-assert.equal(rulesOut.sigma_rules.length, 30);
-console.log(`PASS [2/4]: rules JSON (8 tamper + 30 sigma)`);
+assert.equal(rulesOut.sigma_rules.length, 38);
+console.log(`PASS [2/4]: rules JSON (8 tamper + 38 sigma)`);
 
 const badOut = JSON.parse(await runCall(new Uint8Array([1, 2, 3, 4]), "bad.evtx", "json"));
 assert.equal(badOut.file_header.valid_magic, false);
@@ -74,11 +74,15 @@ if (evtxPath && fs.existsSync(evtxPath)) {
   assert.ok(rep.stats.allocated_records + rep.stats.slack_records > 0);
   const pt = JSON.parse(await runCall(evtx, evtxPath, "proctree-json"));
   assert.equal(pt.schema, "blood-evtx-proctree/v1");
+  const junitOut = await runCall(evtx, evtxPath, "junit");
+  assert.ok(junitOut.includes("<testsuites name=\"blood-evtx\">") && junitOut.includes("</testsuites>"));
   const htmlOut = await runCall(evtx, evtxPath, "html");
   assert.ok(htmlOut.includes("default-src 'none'; style-src 'unsafe-inline';"));
   assert.ok(htmlOut.includes("<svg") && !htmlOut.includes("<script"));
   console.log(`PASS [4/4]: real EVTX + proctree + html in 0-import wasm32 (alloc=${rep.stats.allocated_records}, slack=${rep.stats.slack_records}, sigma=${rep.sigma_hits.length}, anom=${rep.anomalies.length}, procs=${pt.nodes.length}, alerts=${pt.alerts.length}, html=${htmlOut.length}B)`);
 } else {
+  const junitOut = await runCall(new Uint8Array([1, 2, 3, 4]), "bad.evtx", "junit");
+  assert.ok(junitOut.includes("<testsuites name=\"blood-evtx\">"));
   const htmlOut = await runCall(new Uint8Array([1, 2, 3, 4]), "bad.evtx", "html");
   assert.ok(htmlOut.includes("default-src 'none'; style-src 'unsafe-inline';") && !htmlOut.includes("<script"));
   console.log(`PASS [4/4]: html dossier verified on fallback input (no file arg)`);

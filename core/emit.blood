@@ -993,3 +993,42 @@ pub fn emit_html(r: ScanReport) -> str {
     out.push_str("<footer>Generated offline by blood-evtx ${html_escape(VERSION)} (caps: [] core, zero scripts, strict CSP).</footer></body></html>")
     std.text.from_utf8_lossy(out.view_of())
 }
+
+pub fn emit_junit(r: ScanReport) -> str {
+    let total_findings = r.sigma_hits.len() + r.anomalies.len() + r.correlations.len()
+    let tests = if total_findings == 0u64 { 1u64 } else { total_findings }
+    let out = std.bytes.Bytes.with_capacity(2048u64)
+    out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
+    out.push_str("<testsuites name=\"blood-evtx\">\n")
+    out.push_str("  <testsuite name=\"${html_escape(r.source_name)}\" tests=\"${tests}\" failures=\"${total_findings}\" errors=\"0\" skipped=\"0\">\n")
+    if total_findings == 0u64 {
+        out.push_str("    <testcase classname=\"blood-evtx\" name=\"EVTX-CLEAN\"/>\n")
+    } else {
+        for h in r.sigma_hits {
+            let sev = severity_str(h.level)
+            let cname = "blood-evtx.sigma.${html_escape(h.rule_id)}"
+            let tname = "${html_escape(h.title)} [EID ${h.event_id} rec=${h.record_id}]"
+            let msg = "[${sev}] ${h.title} (${h.computer} ${h.timestamp})"
+            out.push_str("    <testcase classname=\"${cname}\" name=\"${tname}\">")
+            out.push_str("<failure message=\"${html_escape(msg)}\" type=\"${sev}\">${html_escape(h.matched_summary)}</failure></testcase>\n")
+        }
+        for a in r.anomalies {
+            let sev = severity_str(a.severity)
+            let cname = "blood-evtx.anomaly.${html_escape(a.rule_id)}"
+            let tname = "${html_escape(a.rule_id)} [chunk=${a.chunk_index} rec=${a.record_id}]"
+            let msg = "[${sev}] ${a.message}"
+            out.push_str("    <testcase classname=\"${cname}\" name=\"${tname}\">")
+            out.push_str("<failure message=\"${html_escape(msg)}\" type=\"${sev}\">${html_escape(a.evidence)}</failure></testcase>\n")
+        }
+        for c in r.correlations {
+            let sev = severity_str(c.severity)
+            let cname = "blood-evtx.correlate.${html_escape(c.rule_id)}"
+            let tname = "${html_escape(c.title)} [${html_escape(c.computer)}]"
+            let msg = "[${sev}] ${c.title} (${c.timestamp})"
+            out.push_str("    <testcase classname=\"${cname}\" name=\"${tname}\">")
+            out.push_str("<failure message=\"${html_escape(msg)}\" type=\"${sev}\">${html_escape(c.summary)}</failure></testcase>\n")
+        }
+    }
+    out.push_str("  </testsuite>\n</testsuites>\n")
+    std.text.from_utf8_lossy(out.view_of())
+}

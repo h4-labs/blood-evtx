@@ -1,6 +1,6 @@
 # blood-evtx
 
-Zero-authority Windows EVTX parser, chunk-slack carver, anti-forensic tamper detector, process-tree reconstructor, stateful cross-event correlator (`EVTX-CORR-001..015`), and MITRE-tagged Sigma v2 engine (30 rules + ReDoS-proof Thompson NFA `|re`) written in pure **Blood `0.0.28`** (`deps: []`, `caps: []` core).
+Zero-authority Windows EVTX parser, chunk-slack carver, anti-forensic tamper detector, process-tree reconstructor, stateful cross-event correlator (`EVTX-CORR-001..015`), and MITRE-tagged Sigma v2 engine (38 rules + ReDoS-proof Thompson NFA `|re`) written in pure **Blood `0.0.29`** (`deps: []`, `caps: []` core).
 
 ## Why this architecture is unique
 
@@ -22,7 +22,7 @@ Zero-authority Windows EVTX parser, chunk-slack carver, anti-forensic tamper det
   - Standalone zero-script HTML forensics dossier (`--format html`): strict CSP (`default-src 'none'; style-src 'unsafe-inline';`), full HTML escaping, KPI cards, inline SVG severity bar chart, and bounded (64-row) Correlations, Process Tree alerts, Sigma v2 hits, Anomalies, and Chunk Integrity tables.
   - CWE-1236 spreadsheet formula neutralization in CSV exports.
 
-> **Note:** Blood `0.0.28` is pre-alpha and `blood-evtx` is pre-1.0 (`v0.x`). Always preserve original forensic images and verify acquisition hashes independently.
+> **Note:** Blood `0.0.29` is pre-alpha and `blood-evtx` is pre-1.0 (`v0.x`). Always preserve original forensic images and verify acquisition hashes independently.
 
 ## Verified metrics (`v0.10.0`)
 
@@ -67,7 +67,7 @@ Notable real catches: **19 deleted/unallocated `EventID 5145` records carved** f
 ## Quickstart
 
 ```bash
-# Build native release CLI (Blood 0.0.28)
+# Build native release CLI (Blood 0.0.29)
 blood build main --release -o blood-evtx
 
 # Inspect integrity, carve deleted slack records, detect Sigma v2 + anomalies
