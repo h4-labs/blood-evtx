@@ -403,7 +403,7 @@ fn decode_value(chunk: [u8], pos: u64, vtype: u8, sized_len: Option<u64>) -> Opt
         0x01u8 => {
             match sized_len {
                 .Some(sz) => {
-                    if pos > chunk.len() || sz > chunk.len() - pos { return .None }
+                    if pos > chunk.len() || sz > chunk.len() - pos || (sz % 2u64) != 0u64 { return .None }
                     let s = decode_utf16le_chars(chunk, pos, sz / 2u64) ?? return .None
                     .Some((s, 0u64, pos + sz))
                 }
