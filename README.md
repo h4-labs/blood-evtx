@@ -6,6 +6,8 @@ Pure Blood `0.0.30`, zero external dependencies, `220` files (`53 MB`) scanned i
 
 **[Open Browser Studio](https://h4-labs.github.io/blood-evtx/)** · **[Releases](https://github.com/h4-labs/blood-evtx/releases/latest)**
 
+![blood-evtx browser studio blocking synthetic BinXML template bomb offline](docs/studio.png)
+
 ## Install in 10 Seconds
 
 ```bash
