@@ -18,10 +18,11 @@
   .drop.over, .drop:hover { border-color:var(--blue); }
   .drop input { display:none; }
   .status { margin-top:10px; color:var(--dim); font-size:12px; }
-  .kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(145px,1fr)); gap:10px; margin:16px 0; }
-  .kpi { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:10px 12px; }
-  .kpi .lbl { color:var(--dim); font-size:11px; }
-  .kpi .val { font-size:20px; font-weight:700; margin-top:2px; }
+  .kpis { display:grid; grid-template-columns:repeat(9,minmax(0,1fr)); gap:8px; margin:16px 0; }
+  @media (max-width:1040px) { .kpis { grid-template-columns:repeat(3,minmax(0,1fr)); } }
+  .kpi { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:10px 10px; min-width:0; }
+  .kpi .lbl { color:var(--dim); font-size:10px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .kpi .val { font-size:18px; font-weight:700; margin-top:2px; white-space:nowrap; }
   .tabs { display:flex; flex-wrap:wrap; gap:6px; border-bottom:1px solid var(--line); margin:16px 0 12px; padding-bottom:8px; }
   button.tab, button.btn { background:var(--panel); color:var(--fg); border:1px solid var(--line); border-radius:6px; padding:6px 12px; font:inherit; cursor:pointer; }
   button.tab.active { border-color:var(--blue); color:var(--blue); background:#1f2937; }
@@ -461,6 +462,10 @@ Rules loaded: ${st.rules_loaded}  Record errors: ${st.record_errors}  ID gaps: $
     dv.setUint32(c0 + 44, 512, true);
     dv.setUint32(c0 + 48, 512 + recSize, true);
     dv.setUint32(c0 + 52, crc32(buf, c0 + 512, recSize), true);
+    const chHdr = new Uint8Array(120 + 384);
+    chHdr.set(buf.subarray(c0, c0 + 120), 0);
+    chHdr.set(buf.subarray(c0 + 128, c0 + 512), 120);
+    dv.setUint32(c0 + 124, crc32(chHdr, 0, chHdr.length), true);
     return buf;
   }
   $("demoBtn").addEventListener("click", () => {
