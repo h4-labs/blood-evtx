@@ -25,13 +25,14 @@
   .tabs { display:flex; flex-wrap:wrap; gap:6px; border-bottom:1px solid var(--line); margin:16px 0 12px; padding-bottom:8px; }
   button.tab, button.btn { background:var(--panel); color:var(--fg); border:1px solid var(--line); border-radius:6px; padding:6px 12px; font:inherit; cursor:pointer; }
   button.tab.active { border-color:var(--blue); color:var(--blue); background:#1f2937; }
+  button.btn.primary { border-color:var(--blue); color:#fff; background:#1f6feb; }
   button.btn:hover { border-color:var(--blue); }
   .toolbar { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:10px; align-items:center; }
   input.search, select.sel { background:var(--bg); color:var(--fg); border:1px solid var(--line); border-radius:6px; padding:6px 10px; font:inherit; }
   table { width:100%; border-collapse:collapse; font-size:12px; background:var(--panel); border:1px solid var(--line); }
-  th, td { text-align:left; padding:7px 9px; border-bottom:1px solid var(--line); vertical-align:top; word-break:break-word; }
-  th { color:var(--dim); position:sticky; top:0; background:#1c2128; }
-  .sev { padding:1px 6px; border-radius:4px; font-size:11px; font-weight:700; text-transform:uppercase; }
+  th, td { text-align:left; padding:7px 9px; border-bottom:1px solid var(--line); vertical-align:top; word-break:normal; overflow-wrap:anywhere; }
+  th { color:var(--dim); position:sticky; top:0; background:#1c2128; white-space:nowrap; }
+  .sev { display:inline-block; padding:1px 6px; border-radius:4px; font-size:11px; font-weight:700; text-transform:uppercase; white-space:nowrap; }
   .sev.critical { background:#490202; color:#ff7b72; }
   .sev.high { background:#4a2600; color:#f0883e; }
   .sev.medium { background:#3b2f00; color:#d29922; }
@@ -54,6 +55,10 @@
     <div><strong>Drop a Windows <code>.evtx</code> file here</strong> or click to browse</div>
     <div class="status" id="status">Zero bytes leave your browser. Executes freestanding zero-import <code>blood-evtx.wasm</code> locally.</div>
   </label>
+  <div class="toolbar" style="margin-top:10px">
+    <button class="btn primary" id="demoBtn">Load Synthetic Tamper Demo (EVTX-TAMPER-007)</button>
+    <span class="status" style="margin:0">Valid CRC32 ElfFile/ElfChnk with a 7-level BinXML template-expansion bomb blocked offline.</span>
+  </div>
 
   <div class="kpis hidden" id="kpis"></div>
 
@@ -406,6 +411,67 @@ Rules loaded: ${st.rules_loaded}  Record errors: ${st.record_errors}  ID gaps: $
   $("evtxDiffDlJunit").addEventListener("click", () => dlEvtxDiff(lastEvtxDiffJunit, "application/xml;charset=utf-8", "blood-evtx-diff.junit.xml"));
   $("evtxDiffDlIntoto").addEventListener("click", () => dlEvtxDiff(lastEvtxDiffIntoto, "application/json;charset=utf-8", "blood-evtx-diff.intoto.jsonl"));
 
+  function crc32(u8, start, len) {
+    let c = 0xFFFFFFFF;
+    for (let i = start; i < start + len; i++) {
+      c ^= u8[i];
+      for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xEDB88320 & -(c & 1));
+    }
+    return (c ^ 0xFFFFFFFF) >>> 0;
+  }
+  function mkDemoEvtxBytes() {
+    const buf = new Uint8Array(4096 + 65536);
+    const dv = new DataView(buf.buffer);
+    [69,108,102,70,105,108,101,0].forEach((b, i) => { buf[i] = b; });
+    dv.setUint32(32, 128, true);
+    dv.setUint16(36, 1, true);
+    dv.setUint16(38, 3, true);
+    dv.setUint16(40, 4096, true);
+    dv.setUint16(42, 1, true);
+    dv.setUint32(124, crc32(buf, 0, 120), true);
+    const c0 = 4096;
+    [69,108,102,67,104,110,107,0].forEach((b, i) => { buf[c0 + i] = b; });
+    dv.setUint32(c0 + 40, 128, true);
+    const levels = 7, fanout = 4, offsets = new Array(levels + 1).fill(0);
+    let pos = 1024;
+    for (let idx = levels; idx >= 0; idx--) {
+      offsets[idx] = pos;
+      const bodyLen = idx === levels ? 3 : fanout * 14 + 1;
+      dv.setUint32(c0 + pos + 20, bodyLen, true);
+      const p = c0 + pos + 24;
+      if (idx === levels) { buf[p] = 5; }
+      else {
+        const target = offsets[idx + 1];
+        for (let f = 0; f < fanout; f++) {
+          const tp = p + f * 14;
+          buf[tp] = 0x0C; buf[tp + 1] = 0x01;
+          dv.setUint32(tp + 6, target, true);
+        }
+      }
+      pos += 24 + bodyLen;
+    }
+    const rp = c0 + 512, recSize = 43;
+    buf[rp] = 0x2A; buf[rp + 1] = 0x2A;
+    dv.setUint32(rp + 4, recSize, true);
+    dv.setUint32(rp + 8, 1, true);
+    dv.setUint32(rp + 16, 0xA0B0C000, true); dv.setUint32(rp + 20, 0x01DC9B4C, true);
+    buf[rp + 24] = 0x0C; buf[rp + 25] = 0x01;
+    dv.setUint32(rp + 30, offsets[0], true);
+    dv.setUint32(rp + recSize - 4, recSize, true);
+    dv.setUint32(c0 + 44, 512, true);
+    dv.setUint32(c0 + 48, 512 + recSize, true);
+    dv.setUint32(c0 + 52, crc32(buf, c0 + 512, recSize), true);
+    return buf;
+  }
+  $("demoBtn").addEventListener("click", () => {
+    if (!wasmModule) return;
+    lastName = "demo-binxml-dag.evtx";
+    const t0 = performance.now();
+    lastBytes = mkDemoEvtxBytes();
+    const rep = JSON.parse(callWasm(lastBytes, lastName, "json"));
+    $("status").textContent = `Parsed ${lastName} (${lastBytes.length} B) in ${(performance.now()-t0).toFixed(1)} ms (0 network bytes, 0 WASM imports).`;
+    renderAll(rep);
+  });
   const dz = $("dropZone");
   dz.addEventListener("dragover", e => { e.preventDefault(); dz.classList.add("over"); });
   dz.addEventListener("dragleave", () => dz.classList.remove("over"));
